@@ -32,7 +32,7 @@ import {radius, T} from './theme';
 
 interface Preset {
   name: string;
-  /** What it is here to demonstrate. Shown under the button, so the tab teaches the vocabulary. */
+  /** What it is here to demonstrate. Shown under the button, so the screen teaches the vocabulary. */
   exercises: string;
   light: AppearanceTokens;
   dark: AppearanceTokens;

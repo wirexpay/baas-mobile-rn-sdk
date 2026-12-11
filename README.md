@@ -9,6 +9,10 @@ cross the JavaScript bridge.
   is entering and returns a token in place of the card values.
 - **Wallet top-up** (`WirexWalletCheckoutView`, `WirexWalletAvailabilityProbe`) hosts the Wirex
   checkout with Apple Pay and Google Pay.
+- **Trade** (`createTrade`) buys and sells stocks and coins from the user's own account. Your app
+  supplies the bearer and signs each step; the key never reaches the SDK.
+- **Crypto** (`createCrypto`) sends from the user's own account to any address, on its own chain or
+  another network, and makes deposit addresses. It signs the way `Trade` does.
 
 Use of the SDK requires an agreement with Wirex. See [LICENSE](LICENSE).
 
@@ -25,10 +29,19 @@ Use of the SDK requires an agreement with Wirex. See [LICENSE](LICENSE).
 npm install @wirexapp/mobile-sdk
 ```
 
-The native SDK is installed with the package: the `WirexMobileSDK` pod from CocoaPods trunk on iOS,
-and `com.wirexapp.baas:mobile-sdk` from Maven Central on Android, both at the package's own version.
+The native SDK is installed with the package: the `WirexMobileSDK` pod on iOS, and
+`com.wirexapp.baas:mobile-sdk` from Maven Central on Android, both at the package's own version.
 The Android project needs `mavenCentral()` among its repositories, which React Native templates
 already include.
+
+CocoaPods trunk is read-only since 2 December 2026, so the iOS SDK is published to the Wirex specs
+repository. Add it to the app's `ios/Podfile`, above the CocoaPods CDN (with Expo, the package's config plugin
+adds these lines at prebuild):
+
+```ruby
+source 'https://github.com/wirexpay/cocoapods-specs.git'
+source 'https://cdn.cocoapods.org/'
+```
 
 In an Expo app, add the config plugin to `app.json` or `app.config.ts`:
 

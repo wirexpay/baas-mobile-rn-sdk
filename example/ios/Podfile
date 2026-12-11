@@ -5,6 +5,11 @@ require Pod::Executable.execute_command('node', ['-p',
     {paths: [process.argv[1]]},
   )', __dir__]).strip
 
+# CocoaPods trunk is read-only since 2 December 2026: the WirexMobileSDK pod that @wirexapp/mobile-sdk depends on is
+# published to the Wirex specs repository. Name it above the CocoaPods CDN.
+source 'https://github.com/wirexpay/cocoapods-specs.git'
+source 'https://cdn.cocoapods.org/'
+
 platform :ios, min_ios_version_supported
 prepare_react_native_project!
 
@@ -15,8 +20,8 @@ if linkage != nil
 end
 
 target 'WirexMobileSdkExample' do
-  # The native WirexMobileSDK pod is a dependency of the @wirexapp/mobile-sdk React Native package and
-  # is resolved automatically from the CocoaPods trunk by autolinking — nothing to declare here.
+  # The native WirexMobileSDK pod is a dependency of the @wirexapp/mobile-sdk React Native package and is
+  # resolved from the sources above by autolinking — nothing to declare here.
   config = use_native_modules!
 
   use_react_native!(

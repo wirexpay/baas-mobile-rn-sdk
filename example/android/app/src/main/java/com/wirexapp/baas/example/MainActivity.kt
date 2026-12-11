@@ -1,6 +1,5 @@
 package com.wirexapp.baas.example
 
-import android.os.Bundle
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -19,15 +18,5 @@ class MainActivity : ReactActivity() {
    * which allows you to enable New Architecture with a single boolean flags [fabricEnabled]
    */
   override fun createReactActivityDelegate(): ReactActivityDelegate =
-      object : DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled) {
-        /**
-         * Launch extras become the root component's props, for scripted runs:
-         * `adb shell am start -n … -e screen threeds -e threeDsUrl <url>`.
-         */
-        override fun getLaunchOptions(): Bundle = Bundle().apply {
-          for (key in listOf("screen", "threeDsUrl")) {
-            intent?.getStringExtra(key)?.let { putString(key, it) }
-          }
-        }
-      }
+      DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled)
 }

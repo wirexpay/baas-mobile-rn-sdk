@@ -14,7 +14,7 @@ class MainApplication : Application(), ReactApplication {
       context = applicationContext,
       packageList =
         PackageList(this).packages.apply {
-          // Example-only: the Config tab's "Share log" reads this process's logcat lines through it.
+          // Example-only: the Config screen's "Share log" reads this process's logcat lines through it.
           add(ExampleDiagnosticsPackage())
         },
     )

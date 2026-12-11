@@ -2568,8 +2568,8 @@ PODS:
   - RNInAppBrowser (3.7.1):
     - React-Core
   - SocketRocket (0.7.1)
-  - WirexMobileSDK (0.3.15)
-  - WirexMobileSdkRN (0.3.15):
+  - WirexMobileSDK (0.4.7)
+  - WirexMobileSdkRN (0.4.7):
     - boost
     - DoubleConversion
     - fast_float
@@ -2596,7 +2596,7 @@ PODS:
     - ReactCommon/turbomodule/bridging
     - ReactCommon/turbomodule/core
     - SocketRocket
-    - WirexMobileSDK (~> 0.3.15)
+    - WirexMobileSDK (~> 0.4.7)
     - Yoga
   - Yoga (0.0.0)
 
@@ -2686,9 +2686,10 @@ DEPENDENCIES:
   - Yoga (from `../node_modules/react-native/ReactCommon/yoga`)
 
 SPEC REPOS:
+  https://github.com/wirexpay/cocoapods-specs.git:
+    - WirexMobileSDK
   trunk:
     - SocketRocket
-    - WirexMobileSDK
 
 EXTERNAL SOURCES:
   boost:
@@ -2862,7 +2863,7 @@ SPEC CHECKSUMS:
   FBLazyVector: 06b1c8278e6e1b31ef68e9e14c296b7872e79e48
   fmt: 530618a01105dae0fa3a2f27c81ae11fa8f67eac
   glog: 5683914934d5b6e4240e497e0f4a3b42d1854183
-  hermes-engine: 1886f1ddb1f350d2e08f71864898d5922fb57ee3
+  hermes-engine: 546190ddafe76b53a3536c928c443bfae6beafb3
   RCT-Folly: b29feb752b08042c62badaef7d453f3bb5e6ae23
   RCTDeprecation: c5e70bcdbc24b9edbca24b96f3997319f01ba8fb
   RCTRequired: 7fbf6c9b97de59aab5c6a1ca5a5d91555d5ba403
@@ -2936,10 +2937,10 @@ SPEC CHECKSUMS:
   ReactCommon: e788387a0b387a927a2a5d041fab09472fe8dedc
   RNInAppBrowser: 904d24dc75e8e6c6c98a3160329192608946f9df
   SocketRocket: d4aabe649be1e368d1318fdf28a022d714d65748
-  WirexMobileSDK: a8e8427de6b4b867c95f043d679ddc9217cc7ada
-  WirexMobileSdkRN: 3e5e45764d1533c21537ebd8d0db1ccf12f92958
+  WirexMobileSDK: dfbac849eebaba3e3e75108ef329097daca0eec9
+  WirexMobileSdkRN: 866a084de5883c0c5201485e6cbfb564e15e9209
   Yoga: cf2a67aa1c8a225f0cb98a5f531d6f305d3f12e5
 
-PODFILE CHECKSUM: 811bdd0687f503474c3105c617351d7c260fb23b
+PODFILE CHECKSUM: e52050f99d70bdfcfde60397adb6219eb4669b1c
 
-COCOAPODS: 1.17.0
+COCOAPODS: 1.16.2

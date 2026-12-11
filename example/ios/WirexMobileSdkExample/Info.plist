@@ -52,7 +52,7 @@
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<false/>
 	<!-- The `wirexqa://seed?d=<base64url(JSON)>` deep link that prefills the Config (see App.tsx), so a
-	     partner or QA can arm a device without typing. `wirexqa-rn` is this example's own scheme: iOS
+	     test device is set up without typing. `wirexqa-rn` is this example's own scheme: iOS
 	     opens ONE app per scheme, so a link meant for this example names it. -->
 	<key>CFBundleURLTypes</key>
 	<array>

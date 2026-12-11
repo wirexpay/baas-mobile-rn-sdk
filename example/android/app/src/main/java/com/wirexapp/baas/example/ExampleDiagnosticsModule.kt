@@ -10,7 +10,7 @@ import com.facebook.react.bridge.ReactMethod
 import kotlin.concurrent.thread
 
 /**
- * Example-only: what the Config tab's "Share log" needs from the native side — the app and device
+ * Example-only: what the Config screen's "Share log" needs from the native side — the app and device
  * facts for the report's header, and this process's own logcat lines, where the SDK writes its
  * diagnostics (`logging: 'info'` → tag `WirexSdk`). An app may read its OWN logcat output without
  * `READ_LOGS`; nothing from any other process is returned.
@@ -34,6 +34,17 @@ class ExampleDiagnosticsModule(context: ReactApplicationContext) : ReactContextB
         putString("os", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
       },
     )
+  }
+
+  /** The report as a `.txt` file through the app's FileProvider; a long text breaks the share. */
+  @ReactMethod
+  fun shareLogFile(text: String, promise: Promise) {
+    try {
+      DiagLogFile.share(reactApplicationContext.currentActivity ?: reactApplicationContext, text, "android-rn")
+      promise.resolve(null)
+    } catch (e: Exception) {
+      promise.reject("share_failed", "the log file could not be shared", e)
+    }
   }
 
   @ReactMethod
@@ -63,4 +74,25 @@ class ExampleDiagnosticsModule(context: ReactApplicationContext) : ReactContextB
     const val NAME = "ExampleDiagnostics"
     const val MAX_LINES = 4000
   }
+}
+
+/** The log as a `.txt` file in the cache, handed to the share sheet through the app's FileProvider. A long text
+ *  as EXTRA_TEXT breaks the share (the binder limit is about 1 MB), and a log can be large. */
+object DiagLogFile {
+    fun share(context: android.content.Context, text: String, stack: String) {
+        val dir = java.io.File(context.cacheDir, "diag").apply { mkdirs() }
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss", java.util.Locale.US).format(java.util.Date())
+        val file = java.io.File(dir, "wirex-$stack-log-$stamp.txt").apply { writeText(text) }
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.diaglog", file)
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_SUBJECT, "Wirex SDK example — diagnostic log")
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri(file.name, uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = android.content.Intent.createChooser(send, "Share diagnostic log")
+        if (context !is android.app.Activity) chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
+    }
 }
