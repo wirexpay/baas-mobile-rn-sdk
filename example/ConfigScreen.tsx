@@ -1,15 +1,15 @@
 /**
- * The Config (debug) tab: a form over `exampleConfig`, so QA types every integration parameter and
- * credential straight into the running build — no rebuild, no source edit. One binary, any partner's
+ * The Config (debug) screen: a form over `exampleConfig`, so every integration parameter and
+ * credential goes straight into the running build — no rebuild, no source edit. One binary, any partner's
  * data.
  *
  * Non-secret settings are plain fields. Secrets (bearer, step-up token, checkout token) are entered the
  * same way but held in memory only; a note says so. "Reset" clears everything back to defaults.
  */
-import React, {useEffect, useReducer, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useReducer, useRef, useState} from 'react';
 import {Platform, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View} from 'react-native';
 
-import {clearDiag, diag, diagLines, onDiagChange, shareDiag} from './diagLog';
+import {clearDiag, diag, diagCount, diagTail, onDiagChange, shareDiag} from './diagLog';
 import {
   type ExampleEnvironment,
   type ExampleSettings,
@@ -21,12 +21,14 @@ import {
   setSecret,
   setSetting,
 } from './exampleConfig';
+import {isOwnerKeyShaped, ownerAddress, parseOwnerKey} from './testSigner';
 import {radius, T} from './theme';
 
 type FieldKey = keyof ExampleSettings;
 
 const SETTING_FIELDS: {key: FieldKey; label: string; hint?: string}[] = [
   {key: 'chainId', label: 'Chain ID', hint: 'X-Chain-Id — Wirex assigns per integration'},
+  {key: 'companyId', label: 'Company ID', hint: 'X-Company-Id — the test user\'s company, for the key login'},
   {key: 'clientId', label: 'Client ID', hint: 'optional — ?client= on the hosted pages'},
   {key: 'userEmail', label: 'User email', hint: 'X-User-Email'},
   {key: 'userWallet', label: 'User wallet', hint: 'X-User-Wallet (EOA)'},
@@ -35,18 +37,71 @@ const SETTING_FIELDS: {key: FieldKey; label: string; hint?: string}[] = [
   {key: 'walletAmount', label: 'Wallet amount', hint: 'top-up quote the Checkout arms with'},
   {key: 'walletCurrency', label: 'Wallet currency'},
   {key: 'walletProvider', label: 'Wallet provider', hint: "estimate's provider name"},
-  {key: 'estimationId', label: 'Estimation ID', hint: 'Wallet — from Fetch estimate, the kit or a seed link'},
-  {key: 'threeDsUrl', label: '3DS url', hint: '3DS — three_ds_state.url; the 3DS tab starts with it'},
-  {key: 'baasApiUrl', label: 'BaaS API URL', hint: 'for "Fetch estimate" — pricing is your backend\'s job'},
+  {key: 'estimationId', label: 'Estimation ID', hint: 'Wallet — from Fetch estimate or a seed link'},
+  {key: 'threeDsUrl', label: '3DS url', hint: '3DS — three_ds_state.url; the 3DS screen starts with it'},
+  {key: 'baasApiUrl', label: 'BaaS API URL', hint: 'for the key login and "Fetch estimate" — pricing is your backend\'s job'},
 ];
 
-const SECRET_FIELDS: {key: 'bearer' | 'actionToken' | 'checkoutToken'; label: string; hint: string}[] = [
-  {key: 'bearer', label: 'Bearer token', hint: 'getAccessToken — Wirex bearer for the user'},
+const SECRET_FIELDS: {key: 'bearer' | 'actionToken' | 'checkoutToken' | 'ownerKey'; label: string; hint: string}[] = [
+  {key: 'bearer', label: 'Bearer token', hint: 'getAccessToken — Wirex bearer for the user; wins over the key login'},
+  {key: 'ownerKey', label: 'Owner key', hint: 'TESTING ONLY — the test user\'s exported key; signs the login and each trade'},
   {key: 'actionToken', label: 'Step-up action token', hint: 'getActionToken — card data / PIN'},
   {key: 'checkoutToken', label: 'Checkout token', hint: 'token mode — minted by your backend'},
 ];
 
-export default function ConfigScreen(): React.JSX.Element {
+// The key's address, shown so you can tell which user signs. Never the key itself.
+const describeOwnerKey = (text: string): string => {
+  if (!text) return '';
+  if (!isOwnerKeyShaped(text)) return 'Not a 32-byte hex key';
+  try {
+    return `Signs as ${ownerAddress(parseOwnerKey(text))}`;
+  } catch (e) {
+    return e instanceof Error ? e.message : 'Not a valid key';
+  }
+};
+
+// The diagnostic log box: how much of the log it draws, and how often.
+const LOG_SHOWN_LINES = 200;
+const LOG_SHOWN_LINE_CHARS = 300;
+const LOG_RENDER_INTERVAL_MS = 500;
+
+/**
+ * The log box's text: the newest lines, refreshed at most every LOG_RENDER_INTERVAL_MS and only while the screen
+ * shows. Re-rendering the screen with the whole log on every line froze the app: the log keeps up to 2000 lines,
+ * a trade adds several a second, and this screen stays mounted (hidden) after it is left. Lines that arrive while it is hidden are drawn when it shows again.
+ */
+const readDiagTail = (): {text: string; count: number} => ({text: diagTail(LOG_SHOWN_LINES, LOG_SHOWN_LINE_CHARS), count: diagCount()});
+
+function useDiagTail(isShown: boolean): {text: string; count: number} {
+  const [snapshot, setSnapshot] = useState(readDiagTail);
+  const shown = useRef(isShown);
+  shown.current = isShown;
+  const dirty = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refresh = useCallback(() => {
+    timer.current = null;
+    if (!shown.current) return;
+    dirty.current = false;
+    setSnapshot(readDiagTail());
+  }, []);
+  useEffect(
+    () =>
+      onDiagChange(() => {
+        dirty.current = true;
+        if (timer.current == null) timer.current = setTimeout(refresh, LOG_RENDER_INTERVAL_MS);
+      }),
+    [refresh],
+  );
+  useEffect(() => {
+    if (isShown && dirty.current) refresh();
+  }, [isShown, refresh]);
+  useEffect(() => () => {
+    if (timer.current != null) clearTimeout(timer.current);
+  }, []);
+  return snapshot;
+}
+
+export default function ConfigScreen({isShown}: {isShown: boolean}): React.JSX.Element {
   const [, force] = useReducer((n: number) => n + 1, 0);
   useEffect(() => onConfigChange(force), []);
   const settings = getSettings();
@@ -65,11 +120,9 @@ export default function ConfigScreen(): React.JSX.Element {
     }
   };
 
-  // The diagnostic log, live: re-render on every line and keep the box scrolled to the newest one.
-  const [, bump] = useReducer((n: number) => n + 1, 0);
-  useEffect(() => onDiagChange(bump), []);
+  // The diagnostic log, live (see useDiagTail), with the box kept scrolled to the newest line.
+  const log = useDiagTail(isShown);
   const logBox = useRef<ScrollView | null>(null);
-  const lines = diagLines();
   const [sharing, setSharing] = useState(false);
   const share = async (): Promise<void> => {
     diag('tap', 'Share log');
@@ -109,7 +162,7 @@ export default function ConfigScreen(): React.JSX.Element {
           </TouchableOpacity>
         </View>
         <Text style={[styles.hint, seedStatus ? {color: seedStatus.ok ? T.green : T.pink} : null]}>
-          {seedStatus ? seedStatus.text : 'Paste the link the QA kit prints (the same one the app opens as a deep link); Apply fills every field below.'}
+          {seedStatus ? seedStatus.text : 'Paste a seed link (the same one the app opens as a deep link); Apply fills every field below.'}
         </Text>
       </View>
 
@@ -135,7 +188,15 @@ export default function ConfigScreen(): React.JSX.Element {
       <Text style={styles.section}>Secrets · memory only</Text>
       <View style={styles.group}>
         {SECRET_FIELDS.map(({key, label, hint}) => (
-          <Field key={key} label={label} hint={hint} value={getSecret(key)} onChange={(text) => setSecret(key, text)} secure />
+          <Field
+            key={key}
+            label={label}
+            hint={hint}
+            value={getSecret(key)}
+            onChange={(text) => setSecret(key, text)}
+            secure
+            note={key === 'ownerKey' ? describeOwnerKey(getSecret(key)) : undefined}
+          />
         ))}
       </View>
 
@@ -175,7 +236,7 @@ export default function ConfigScreen(): React.JSX.Element {
           nestedScrollEnabled
           onContentSizeChange={() => logBox.current?.scrollToEnd({animated: false})}>
           <Text style={styles.logText} selectable>
-            {lines.length ? lines.join('\n') : '(empty)'}
+            {log.text || '(empty)'}
           </Text>
         </ScrollView>
         <View style={styles.row}>
@@ -186,13 +247,18 @@ export default function ConfigScreen(): React.JSX.Element {
             <Text style={styles.secondaryText}>Clear</Text>
           </TouchableOpacity>
         </View>
-        <Text style={styles.hint}>{lines.length} line{lines.length === 1 ? '' : 's'} · the share sheet gets this log plus the SDK's own native log lines.</Text>
+        <Text style={styles.hint}>
+          {log.count} line{log.count === 1 ? '' : 's'}
+          {log.count > LOG_SHOWN_LINES ? ` · the last ${LOG_SHOWN_LINES} shown` : ''} · the share sheet gets the whole log plus the SDK's own native log lines.
+        </Text>
       </View>
     </ScrollView>
   );
 }
 
-function Field({label, hint, value, onChange, secure}: {label: string; hint?: string; value: string; onChange: (text: string) => void; secure?: boolean}): React.JSX.Element {
+type FieldProps = {label: string; hint?: string; value: string; onChange: (text: string) => void; secure?: boolean; note?: string};
+
+function Field({label, hint, value, onChange, secure, note}: FieldProps): React.JSX.Element {
   return (
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>
@@ -207,6 +273,7 @@ function Field({label, hint, value, onChange, secure}: {label: string; hint?: st
         placeholder={secure ? 'paste…' : ''}
         placeholderTextColor={T.textFaint}
       />
+      {note ? <Text style={styles.hint}>{note}</Text> : null}
     </View>
   );
 }

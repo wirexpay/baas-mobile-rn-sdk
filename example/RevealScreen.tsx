@@ -3,7 +3,7 @@
  * you SEE the SDK's behaviour: per-field show/hide (the value masks and unmasks live), the SDK-drawn
  * copy button, and the load/declined/failed states.
  *
- * Needs on the Config tab: environment, chainId, bearer, step-up action token, cardId.
+ * Needs on the Config screen: environment, chainId, bearer, step-up action token, cardId.
  */
 import React, {useCallback, useEffect, useReducer, useState} from 'react';
 import {ScrollView, StyleSheet, Text, TouchableOpacity, View} from 'react-native';
@@ -86,7 +86,7 @@ export default function RevealScreen(): React.JSX.Element {
         credentials: exampleCredentialProvider,
         logging: 'info',
         // DEV/TEST ONLY: the revealed value is drawn in a secure UITextField layer that the iOS
-        // SIMULATOR renders blank. Turning this on (Config tab) draws it normally so it is visible on
+        // SIMULATOR renders blank. Turning this on (Config screen) draws it normally so it is visible on
         // the simulator / in device clouds. Off by default — NEVER ship it on to cardholders.
         dangerouslyDisableScreenProtection: devDisableScreenProtection,
       });

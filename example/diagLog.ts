@@ -1,11 +1,12 @@
 /**
  * The example's diagnostic log — one in-memory ring buffer the whole app writes to, shown at the
- * bottom of the Config tab and shared from there with a bug report.
+ * bottom of the Config screen and shared from there with a bug report.
  *
  * What goes in: taps, deep links, config changes (key + length), keyboard, the events each screen
- * receives from the SDK, caught errors. What never goes in: a value from the Config tab (bearer, action
- * token, checkout token), a 3DS url's query, card data. `redact` is the backstop for a line that
- * slipped: it blanks JWT-shaped tokens, card-number-length digit runs and full wallet addresses.
+ * receives from the SDK, caught errors. What never goes in: a value from the Config screen (bearer, action
+ * token, checkout token, owner key), a 3DS url's query, card data. `redact` is the backstop for a line
+ * that slipped: it blanks JWT-shaped tokens, 32-byte hex runs (a key, a hash), card-number-length digit
+ * runs and full wallet addresses.
  *
  * The native SDK's own lines (it is handed `logging: 'info'`) go to logcat / os_log, which JS cannot
  * read; "Share log" fetches them through `ExampleDiagnostics` and appends them.
@@ -35,6 +36,8 @@ const stamp = (): string => {
 export const redact = (text: string): string =>
   text
     .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.?[A-Za-z0-9_-]*/g, '<jwt>')
+    // SECURITY: 32 bytes of hex or more is a key, a hash or a signature; none belongs in a log.
+    .replace(/\b(0x)?[0-9a-fA-F]{64,}\b/g, '<hex>')
     .replace(/\b\d{13,19}\b/g, '<digits>')
     .replace(/0x([0-9a-fA-F]{4})[0-9a-fA-F]{32}([0-9a-fA-F]{4})\b/g, '0x$1…$2');
 
@@ -71,6 +74,13 @@ export const describeUrl = (url: string): string => {
 export const diagLines = (): readonly string[] => entries.map((e) => e.line);
 export const diagCount = (): number => entries.length;
 
+/** The newest `maxLines` lines, each cut at `maxLineChars`: what the Config screen draws. Share takes the whole log. */
+export const diagTail = (maxLines: number, maxLineChars: number): string =>
+  entries
+    .slice(-maxLines)
+    .map((e) => (e.line.length > maxLineChars ? `${e.line.slice(0, maxLineChars)} …` : e.line))
+    .join('\n');
+
 export const onDiagChange = (fn: () => void): (() => void) => {
   listeners.add(fn);
   return () => listeners.delete(fn);
@@ -94,6 +104,10 @@ interface AppInfo {
 interface ExampleDiagnosticsModule {
   appInfo(): Promise<AppInfo>;
   nativeLog(): Promise<string>;
+  /** iOS only: writes the report to a `.txt` file and answers its file URL. */
+  writeLogFile?(text: string): Promise<string>;
+  /** Android only: shares the report as a `.txt` file through the app's FileProvider. */
+  shareLogFile?(text: string): Promise<void>;
 }
 
 const native = (NativeModules as {ExampleDiagnostics?: ExampleDiagnosticsModule}).ExampleDiagnostics;
@@ -157,12 +171,19 @@ export const diagReport = async (): Promise<string> => {
   ].join('\n');
 };
 
-/** The system share sheet with the report as plain text (Mail, Slack, Notes, AirDrop…). */
+/** The system share sheet with the report as plain text (Mail, Notes, AirDrop…). */
 export const shareDiag = async (): Promise<void> => {
   const text = await diagReport();
   try {
+    if (Platform.OS === 'android' && native?.shareLogFile) {
+      await native.shareLogFile(text);
+      diag('app', 'share: file via the Android share sheet');
+      return;
+    }
+    // iOS: a file, not a text item. AirDrop to a Mac refuses a long text, and a log can be large.
+    const fileUrl = Platform.OS === 'ios' && native?.writeLogFile ? await native.writeLogFile(text).catch(() => null) : null;
     const result = await Share.share(
-      Platform.OS === 'ios' ? {message: text} : {message: text, title: 'Wirex SDK example log'},
+      fileUrl ? {url: fileUrl} : Platform.OS === 'ios' ? {message: text} : {message: text, title: 'Wirex SDK example log'},
       {subject: 'Wirex SDK example diagnostic log', dialogTitle: 'Share diagnostic log'},
     );
     diag('app', `share: ${result.action}${result.activityType ? ` via ${result.activityType}` : ''}`);

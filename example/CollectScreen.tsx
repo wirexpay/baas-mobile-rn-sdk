@@ -2,7 +2,7 @@
  * Card collect — a sealed native form that tokenises a card the user types. The PAN never crosses the
  * JS bridge; this screen sees only validity, the brand and the tokenisation result.
  *
- * Needs on the Config tab: environment, chainId, bearer.
+ * Needs on the Config screen: environment, chainId, bearer.
  */
 import React, {useCallback, useEffect, useReducer, useRef, useState} from 'react';
 import {Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View} from 'react-native';
@@ -29,6 +29,10 @@ import {radius, T} from './theme';
 
 export default function CollectScreen(): React.JSX.Element {
   const [ready, setReady] = useState(false);
+  // Moves on each successful configure. The native module builds a form from the SDK instance that was
+  // current when the form was made, so a form made before `configure` keeps the old credentials and the
+  // old screen-protection switch. Keying the form on this rebuilds it on the new instance.
+  const [configured, setConfigured] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [state, setState] = useState<WirexCollectState | null>(null);
   const [result, setResult] = useState<string | null>(null);
@@ -50,10 +54,11 @@ export default function CollectScreen(): React.JSX.Element {
         credentials: exampleCredentialProvider,
         logging: 'info',
         // DEV/TEST ONLY: secure input layer renders blank on the iOS simulator; turn this on (Config
-        // tab) so the collect fields are visible there. Off by default — never ship it on.
+        // screen) so the collect fields are visible there. Off by default — never ship it on.
         dangerouslyDisableScreenProtection: devDisableScreenProtection,
       });
       diag('sdk', 'collect: configured');
+      setConfigured((n) => n + 1);
       setReady(true);
     } catch (e) {
       diag('err', `collect: configure failed: ${describeError(e)}`);
@@ -99,7 +104,7 @@ export default function CollectScreen(): React.JSX.Element {
     try {
       if (profile === 'oct-destination') {
         diag('sdk', 'collect: tokenizeOctDestination…');
-        const oct = await handle.tokenizeOctDestination({cardLabel: 'QA card', isSaved: false, isThirdParty: false});
+        const oct = await handle.tokenizeOctDestination({cardLabel: 'Example card', isSaved: false, isThirdParty: false});
         diag('sdk', `collect: tokenizeOctDestination ok brand=${oct.brand} last4=${oct.last4}`);
         setResult(`Linked (OCT) · ${oct.brand} •••• ${oct.last4}`);
         return;
@@ -152,7 +157,7 @@ export default function CollectScreen(): React.JSX.Element {
       </Pressable>
 
       {ready ? (
-        <View style={styles.card} key={profile}>
+        <View style={styles.card} key={`${profile}:${configured}`}>
           <WirexCollectFormView
             profile={profile}
             appearance={getAppearance()}

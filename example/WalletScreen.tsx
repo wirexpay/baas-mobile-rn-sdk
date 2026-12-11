@@ -2,10 +2,10 @@
  * Wallet top-up — the Wirex-hosted Apple Pay / Google Pay checkout, embedded.
  *
  *  - legacy: the sheet tokenises and `onEvent` yields a `token`; your backend executes.
- *  - token mode: set a `checkoutToken` on the Config tab → the frame executes and reports
+ *  - token mode: set a `checkoutToken` on the Config screen → the frame executes and reports
  *    `executing` / `executed` / `executeFailed`; no token crosses.
  *
- * Reads amount / currency / provider from the Config tab. The estimationId and the provider block are
+ * Reads amount / currency / provider from the Config screen. The estimationId and the provider block are
  * per-transaction — paste them from a real estimate on your backend.
  *
  * REAL DEVICE ONLY: Apple Pay / Google Pay cannot present on the iOS Simulator (no provisioned card,
@@ -37,6 +37,21 @@ import {radius, T} from './theme';
 // and let the probe resolve.
 const PLACEHOLDER_PROVIDER = '{ "google_pay": {}, "apple_pay": {} }';
 
+/** Shows the SDK's refusal instead of a blank screen: `WirexWalletCheckoutView` throws a TypeError at render for
+ *  a chainId that is not a positive whole number of at most 12 digits. Editing the chain remounts it. */
+class CheckoutBoundary extends React.Component<{children: React.ReactNode}, {error: Error | null}> {
+  state: {error: Error | null} = {error: null};
+  static getDerivedStateFromError(error: Error): {error: Error} {
+    return {error};
+  }
+  componentDidCatch(error: Error): void {
+    diag('err', `wallet checkout refused: ${error.message}`);
+  }
+  render(): React.ReactNode {
+    return this.state.error ? <Text style={styles.warn}>refused by the SDK: {this.state.error.message}</Text> : this.props.children;
+  }
+}
+
 // Demo App Link the Android checkout returns to. A real host uses its own verified domain
 // (assetlinks.json) so the tab hands straight back to the app; this declares the example's demo host
 // (see android/app/src/main/AndroidManifest.xml).
@@ -44,14 +59,19 @@ const RETURN_URL = 'https://wirex-sdk-example.wirexapp.tech/wallet-return';
 
 export default function WalletScreen(): React.JSX.Element {
   const settings = getSettings();
-  // Seeded from the Config tab (`estimationId`, which a seed link can carry); "Fetch estimate" overwrites it.
+  // Seeded from the Config screen (`estimationId`, which a seed link can carry); "Fetch estimate" overwrites it.
   const [estimationId, setEstimationId] = useState(settings.estimationId);
   useEffect(() => onConfigChange(() => { const seeded = getSettings().estimationId; if (seeded) setEstimationId(seeded); }), []);
   const [providerJson, setProviderJson] = useState(PLACEHOLDER_PROVIDER);
   const [tokenMode, setTokenMode] = useState(false);
+  // The user's chain for token mode. Defaults to the Config screen's chain id: the one "Fetch estimate" prices
+  // on, so the token and the estimate it names live on it. Empty = the company's chain.
+  const [chainId, setChainId] = useState(settings.chainId);
+  useEffect(() => onConfigChange(() => { const seeded = getSettings().chainId; if (seeded) setChainId(seeded); }), []);
+  const chain = chainId.trim() || undefined;
   const [events, setEvents] = useState<string[]>([]);
   // "Fetch estimate" prices a top-up with the BaaS API (your backend's job) using the bearer on the
-  // Config tab — a quick way to verify your token and fill the estimation id without a backend.
+  // Config screen — a quick way to verify your token and fill the estimation id without a backend.
   const [estimateMsg, setEstimateMsg] = useState('');
   const fetchEstimate = async (): Promise<void> => {
     diag('tap', 'Fetch estimate');
@@ -113,17 +133,25 @@ export default function WalletScreen(): React.JSX.Element {
       pushEvent('set a checkout token on Config');
       return;
     }
-    const url = buildWalletLaunchUrl(
-      {environment: settings.environment, clientId: settings.clientId || undefined},
-      {
-        checkoutToken,
-        quote: {estimationId: estimationId.trim(), sourceAmount: {amount: settings.walletAmount, currency: settings.walletCurrency}},
-        provider: settings.walletProvider,
-        returnUrl: RETURN_URL,
-      },
-    );
-    // The fragment carries the token — log only the part before it.
-    pushEvent(`opening Custom Tab: ${url.split('#')[0]}#<redacted>`);
+    let url: string;
+    try {
+      url = buildWalletLaunchUrl(
+        {environment: settings.environment, clientId: settings.clientId || undefined},
+        {
+          checkoutToken,
+          quote: {estimationId: estimationId.trim(), sourceAmount: {amount: settings.walletAmount, currency: settings.walletCurrency}},
+          provider: settings.walletProvider,
+          returnUrl: RETURN_URL,
+          chainId: chain,
+        },
+      );
+    } catch (e) {
+      // A chainId that is not a positive whole number of at most 12 digits.
+      pushEvent(`refused by the SDK: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    // The fragment carries the token — log only the part before it. The chain id is not a secret.
+    pushEvent(`opening Custom Tab: ${url.split('#')[0]}#<redacted> (chainId ${chain ?? "none, the company's chain"})`);
     try {
       if (await InAppBrowser.isAvailable()) {
         await InAppBrowser.open(url, {showTitle: false, enableUrlBarHiding: true});
@@ -133,7 +161,7 @@ export default function WalletScreen(): React.JSX.Element {
     } catch (e) {
       pushEvent(`launch failed: ${String(e)}`);
     }
-  }, [providerConfig, estimationId, checkoutToken, settings, pushEvent]);
+  }, [providerConfig, estimationId, checkoutToken, settings, pushEvent, chain]);
 
   // The SDK's own probe (native canMakePayments). This is how a host decides whether to show a Pay
   // button — and it is the honest "is this a real device" check: on the iOS Simulator (and on a
@@ -215,6 +243,10 @@ export default function WalletScreen(): React.JSX.Element {
           </View>
           <Switch value={tokenMode} onValueChange={(v) => { diag('tap', `Token mode → ${v ? 'on' : 'off'}`); setTokenMode(v); }} trackColor={{true: T.accent, false: T.border}} thumbColor={T.text} />
         </View>
+
+        <Text style={[styles.label, {marginTop: 14}]}>Chain ID</Text>
+        <Text style={styles.hint}>token mode and the Custom Tab: the chain of the token and the estimate; empty = the company's chain</Text>
+        <TextInput style={styles.input} value={chainId} onChangeText={setChainId} autoCapitalize="none" autoCorrect={false} keyboardType="numbers-and-punctuation" placeholder="e.g. 8453" placeholderTextColor={T.textFaint} />
       </View>
 
       {ready ? (
@@ -224,7 +256,7 @@ export default function WalletScreen(): React.JSX.Element {
             <Text style={styles.label}>Custom Tab checkout</Text>
             <Text style={styles.hint}>
               Opens top-level in a Chrome Custom Tab — Google Pay validates the app's package, which a WebView
-              cannot satisfy. Needs a checkout token on the Config tab.
+              cannot satisfy. Needs a checkout token on the Config screen.
             </Text>
             <TouchableOpacity style={styles.fetchBtn} onPress={() => void launchCustomTab()} activeOpacity={0.85}>
               <Text style={styles.fetchBtnText}>Launch in Custom Tab</Text>
@@ -232,14 +264,16 @@ export default function WalletScreen(): React.JSX.Element {
           </View>
         ) : (
           <View style={styles.checkoutCard}>
-            <WirexWalletCheckoutView
-              config={{environment: settings.environment, clientId: settings.clientId || undefined}}
-              quote={{estimationId: estimationId.trim(), sourceAmount: {amount: settings.walletAmount, currency: settings.walletCurrency}}}
-              providerConfig={providerConfig as WirexWalletProviderConfig}
-              provider={settings.walletProvider || undefined}
-              auth={tokenMode && checkoutToken ? {checkoutToken} : undefined}
-              onEvent={log}
-            />
+            <CheckoutBoundary key={chain ?? ''}>
+              <WirexWalletCheckoutView
+                config={{environment: settings.environment, clientId: settings.clientId || undefined}}
+                quote={{estimationId: estimationId.trim(), sourceAmount: {amount: settings.walletAmount, currency: settings.walletCurrency}}}
+                providerConfig={providerConfig as WirexWalletProviderConfig}
+                provider={settings.walletProvider || undefined}
+                auth={tokenMode && checkoutToken ? {checkoutToken, ...(chain ? {chainId: chain} : {})} : undefined}
+                onEvent={log}
+              />
+            </CheckoutBoundary>
           </View>
         )
       ) : (

@@ -15,14 +15,14 @@ import {isTestMode, getSettings, onConfigChange} from './exampleConfig';
 import {radius, T} from './theme';
 
 export default function ThreeDSScreen(): React.JSX.Element {
-  // Seeded from the Config tab (`threeDsUrl`, which a seed link can carry); still editable here.
+  // Seeded from the Config screen (`threeDsUrl`, which a seed link can carry); still editable here.
   const [url, setUrl] = useState(getSettings().threeDsUrl);
   useEffect(() => onConfigChange(() => { const seeded = getSettings().threeDsUrl; if (seeded) setUrl(seeded); }), []);
   const [session, setSession] = useState<WirexThreeDSSession | null>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
-  // Unmount (the tab is left) destroys the session: the challenge view releases the window's capture
+  // Unmount (the screen is left) destroys the session: the challenge view releases the window's capture
   // protection and the next start begins clean.
   useEffect(() => () => { void session?.destroy(); }, [session]);
 
@@ -38,7 +38,7 @@ export default function ThreeDSScreen(): React.JSX.Element {
       await WirexThreeDS.configure({
         testMode: isTestMode(),
         logging: 'info',
-        // DEV/TEST ONLY — the Config tab's "Disable screen protection" switch, the same one Collect
+        // DEV/TEST ONLY — the Config screen's "Disable screen protection" switch, the same one Collect
         // reads. On = the challenge stays visible while the screen is recorded (device clouds).
         dangerouslyDisableScreenProtection: disabled,
       });

@@ -3,7 +3,7 @@ import OSLog
 import React
 import UIKit
 
-/// Example-only: what the Config tab's "Share log" needs from the native side — the app and device
+/// Example-only: what the Config screen's "Share log" needs from the native side — the app and device
 /// facts for the report's header, and this process's own unified-log entries, where the SDK writes
 /// its diagnostics (`logging: 'info'` → os_log). `OSLogStore(scope: .currentProcessIdentifier)` reads
 /// nothing from any other process.
@@ -19,6 +19,19 @@ final class ExampleDiagnostics: NSObject {
       "model": Self.machine(),
       "os": "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
     ])
+  }
+
+  /// The report as a `.txt` file in the temporary folder, so Share hands over a file. AirDrop to a Mac refuses
+  /// a long text item, and the logs are large now.
+  @objc func writeLogFile(_ text: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+    let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("wirex-ios-rn-log-\(stamp).txt")
+    do {
+      try text.write(to: url, atomically: true, encoding: .utf8)
+      resolve(url.absoluteString)
+    } catch {
+      reject("write_failed", "the log file could not be written", error)
+    }
   }
 
   @objc func nativeLog(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
