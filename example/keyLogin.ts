@@ -19,11 +19,14 @@ export interface KeyLoginToken {
   expiresAt: number;
 }
 
-type FetchLike = (url: string, init: {method: string; headers: Record<string, string>; body: string}) => Promise<{
+type FetchLike = (url: string, init: {method: string; headers: Record<string, string>; body: string; signal?: AbortSignal}) => Promise<{
   ok: boolean;
   status: number;
   json: () => Promise<unknown>;
 }>;
+
+/** How long the login may take. */
+export const LOGIN_TIMEOUT_MS = 30_000;
 
 /** The message the BaaS API verifies; owner, company and chain go in exactly as the request sends them. */
 export const buildLoginMessage = (owner: string, companyId: string, chainId: string, nonce: number): string =>
@@ -51,12 +54,26 @@ export async function loginWithOwnerKey(
   const message = buildLoginMessage(owner, params.companyId, params.chainId, nonce);
 
   diag('sdk', 'login: wallet-signature login sent');
-  const res = await fetchImpl(`${base}/api/v1/user/authorize`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', 'X-Company-Id': params.companyId, 'X-Chain-Id': params.chainId},
-    body: JSON.stringify({owner_address: owner, message_signature: signPersonalMessage(key, message), nonce}),
-  });
-  const body: unknown = await res.json().catch(() => null);
+  // A server that never answers must not hold the screens: the login gives up after LOGIN_TIMEOUT_MS.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), LOGIN_TIMEOUT_MS);
+  let res: Awaited<ReturnType<FetchLike>>;
+  let body: unknown;
+  try {
+    res = await fetchImpl(`${base}/api/v1/user/authorize`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Company-Id': params.companyId, 'X-Chain-Id': params.chainId},
+      body: JSON.stringify({owner_address: owner, message_signature: signPersonalMessage(key, message), nonce}),
+      signal: abort.signal,
+    });
+    body = await res.json().catch(() => null);
+  } catch (e) {
+    if (abort.signal.aborted) throw new Error(`POST /api/v1/user/authorize: no answer in ${LOGIN_TIMEOUT_MS / 1000} s`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (abort.signal.aborted) throw new Error(`POST /api/v1/user/authorize: no answer in ${LOGIN_TIMEOUT_MS / 1000} s`);
   if (!res.ok) {
     const reason = errorReason(body);
     diag('err', `login: HTTP ${res.status}${reason ? ` ${reason}` : ''}`);

@@ -1,4 +1,4 @@
-import {checkBuyAmount, checkTerms, usdTextToUnits, worthCents, shortId, typedAmount} from '../tradeGuards';
+import {checkBuyAmount, checkResume, checkTerms, usdTextToUnits, worthCents, shortId, typedAmount} from '../tradeGuards';
 
 const buy = (amountIn: string, transferFee: string | null = null, tokenInDecimals = 6) => ({
   side: 'buy' as const,
@@ -70,5 +70,31 @@ describe('typedAmount', () => {
     expect(usdTextToUnits(typedAmount('0,02'))).toBe(20000n);
     expect(usdTextToUnits('0,02')).toBeNull();
     expect(shortId('12345678-90ab-cdef-1234-567890abcdef')).toBe('12345678…');
+  });
+});
+
+describe('checkResume', () => {
+  const ARC = '5042002';
+  const order = (amountIn: string, nextStep: string | null) => ({...buy(amountIn), orderId: 'order-1', nextStep});
+  const quote = (amountIn: string, transferFee: string | null, orderId = 'order-1') => ({...buy(amountIn, transferFee), orderId});
+
+  it('checks the held quote of the same order, transfer fee included', () => {
+    expect(checkResume('production', order('9990000', 'fundRequest'), quote('9990000', '20000'), ARC)).toContain('worth 10.01 USD');
+    expect(checkResume('production', order('9000000', 'fundRequest'), quote('9000000', '20000'), ARC)).toBeNull();
+  });
+
+  it('refuses an Arc buy with its funding ahead and no quote, as its transfer fee is not known', () => {
+    expect(checkResume('production', order('9990000', 'fundRequest'), null, ARC)).toContain('transfer fee is not known');
+    expect(checkResume('production', order('9990000', 'fundExecute'), quote('9990000', '0', 'order-2'), ARC)).toContain('transfer fee is not known');
+  });
+
+  it('lets a Base buy, or a buy past its funding, resume on its own terms', () => {
+    expect(checkResume('production', order('9990000', 'fundRequest'), null, '8453')).toBeNull();
+    expect(checkResume('production', order('9990000', 'awaitOrder'), null, ARC)).toBeNull();
+    expect(checkResume('production', order('10010000', 'awaitOrder'), null, ARC)).toContain('worth 10.01 USD');
+  });
+
+  it('applies no cap off production', () => {
+    expect(checkResume('test', order('99990000', 'fundRequest'), null, ARC)).toBeNull();
   });
 });

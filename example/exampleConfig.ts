@@ -420,6 +420,12 @@ export const shownConfigValue = (key: string, value: string): string => {
     }
     return `<${value.length} chars, not a JWT>${spaces}`;
   }
+  // A checkout token is a secret whatever its shape: its length only.
+  if (lower.includes('checkouttoken')) return `<${value.length} chars>${spaces}`;
+  // The 3DS URL carries the backend's session in its query: its origin only, as the 3DS screen logs it.
+  if (lower.includes('threedsurl')) return `${describeUrl(trimmed)}${spaces}`;
+  // Personal data: its length only.
+  if (lower.includes('email') || lower.includes('cardholder')) return `<${value.length} chars>${spaces}`;
   const shown = trimmed
     .replace(/0x[0-9a-fA-F]{40}/g, (a) => `${a.slice(0, 6)}…${a.slice(-4)}`)
     .replace(/[A-Za-z0-9+/_=-]{48,}/g, (a) => `<token ${a.length} chars>`);

@@ -21,13 +21,13 @@ import type {
 import {diag} from './diagLog';
 import {getSettings, onConfigChange} from './exampleConfig';
 import HoldingsChart from './HoldingsChart';
-import {loadHistory, loadPrices, marketSymbol, showChange, showPrice, type MarketPrice, type PricePoint} from './marketData';
+import {loadHistory, loadPrices, marketSymbol, showChange, showPrice, type CatalogPrices, type MarketPrice, type PricePoint} from './marketData';
 import {OpenOrdersRefresh} from './openOrdersRefresh';
 
 type ChartState = {symbol: string; points?: PricePoint[]; line?: string};
 import PriceChart from './PriceChart';
 import {radius, T} from './theme';
-import {checkBuyAmount, checkTerms, shortId, typedAmount} from './tradeGuards';
+import {checkBuyAmount, checkResume, checkTerms, shortId, typedAmount} from './tradeGuards';
 import {identitySummary, READ_ONLY} from './tradeIdentity';
 import {buildExampleTrade, currentIdentity, marketRequest, tradeKey, type BuiltTrade} from './tradeSdk';
 import {errorLine, quoteForResume, showTime, showUnits, stepLogLine} from './tradeView';
@@ -59,8 +59,10 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
   const [ordersLoading, setOrdersLoading] = useState(false);
   // The last read of the open orders: how many and when, or why it failed.
   const [ordersLine, setOrdersLine] = useState<{text: string; failed: boolean} | null>(null);
-  // Moves on each new Trade, so a read that started before it shows nothing.
-  const ordersEpoch = useRef(0);
+  // Moves on each new Trade, so a call or a read that started before it shows nothing.
+  const epoch = useRef(0);
+  // The screen's one call at a time, read at once: the busy state lags a render behind.
+  const busyRef = useRef(false);
   // Execute or Resume runs: the list reads on its timer even before it shows the order.
   const trading = useRef(false);
 
@@ -82,7 +84,7 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
         setOrder(null);
         setOpenOrders(null);
         orders.reset();
-        ordersEpoch.current += 1;
+        epoch.current += 1;
         setOrdersLine(null);
       }),
     [orders],
@@ -101,13 +103,13 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
         return;
       }
       if (!orders.begin()) return;
-      const epoch = ordersEpoch.current;
+      const at = epoch.current;
       setOrdersLoading(true);
       const read = async (): Promise<void> => {
         let listed: number | null = null;
         try {
           const open = await current.openOrders();
-          if (epoch === ordersEpoch.current) {
+          if (at === epoch.current) {
             listed = open.length;
             const logged = orders.logLine(
               `trade: ${open.length} open orders${open.map((o) => `; ${shortId(o.orderId)} ${o.side} ${o.status} next ${o.nextStep ?? '-'}`).join('')}`,
@@ -122,7 +124,7 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
           const reason = errorLine(e);
           const logged = orders.logLine(`trade: open orders failed: ${reason}`, manual);
           if (logged) diag('err', logged);
-          if (epoch === ordersEpoch.current) setOrdersLine({text: `${reason} · ${OpenOrdersRefresh.clock(new Date())}`, failed: true});
+          if (at === epoch.current) setOrdersLine({text: `${reason} · ${OpenOrdersRefresh.clock(new Date())}`, failed: true});
         }
         const again = orders.end(listed);
         setOrdersLoading(false);
@@ -148,28 +150,37 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
   const amountRefusal = checkBuyAmount(environment, side, typedAmount(amount));
   const quoteRefusal = quote ? checkTerms(environment, quote) : null;
 
-  const run = useCallback(async (panel: Panel, label: string, call: () => Promise<void>): Promise<void> => {
+  // One call at a time. `live` turns false when the Config builds another Trade: the call's result, steps and error
+  // then go to the log only, so nothing of the old Trade shows under the new identity. The screen stays busy until the
+  // call ends, so no other call starts on the new Trade while the old one still runs.
+  const run = useCallback(async (panel: Panel, label: string, call: (live: () => boolean) => Promise<void>): Promise<void> => {
+    if (busyRef.current) return;
+    const at = epoch.current;
+    const live = (): boolean => at === epoch.current;
+    busyRef.current = true;
     diag('tap', label);
     diag('sdk', `trade: ${label} started`);
     setBusy(label);
     setErrors((prev) => ({...prev, [panel]: undefined}));
     try {
-      await call();
-      diag('sdk', `trade: ${label} done`);
+      await call(live);
+      diag('sdk', live() ? `trade: ${label} done` : `trade: ${label} done after a Config change, not shown`);
     } catch (e) {
       // The line is made here: Hermes cannot read the catch variable from a state updater that runs later.
       const line = errorLine(e);
       // The whole line, as the panel shows it: reason, step, route and HTTP status. It carries no key and no token.
       diag('err', `trade: ${label} failed: ${line}`);
-      setErrors((prev) => ({...prev, [panel]: line}));
+      if (live()) setErrors((prev) => ({...prev, [panel]: line}));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }, []);
 
-  const onStep = useCallback(
-    (event: TradeStepEvent) => {
+  const stepsFor = useCallback(
+    (live: () => boolean) => (event: TradeStepEvent) => {
       diag('sdk', stepLogLine(event));
+      if (!live()) return;
       setSteps((prev) => {
         const row = {step: event.step, state: event.state, status: event.status, reason: event.reason};
         const at = prev.findIndex((r) => r.step === event.step);
@@ -203,36 +214,45 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
   };
 
   const readAccount = () =>
-    run('account', 'Read account', async () => {
+    run('account', 'Read account', async (live) => {
       const read = await trade!.account();
-      setAccount(read);
       const cash = read.cash ? showUnits(read.cash.units, read.cash.decimals) : 'none';
       diag('sdk', `trade: account chain ${read.chainId}, set up ${read.isSetUp ? 'yes' : 'no'}, ${read.holdings.length} holdings, cash ${cash}`);
+      if (live()) setAccount(read);
     });
   const setUp = () =>
     refuseReadOnly('account') ||
-    run('account', 'Set up account', async () => {
+    run('account', 'Set up account', async (live) => {
       setSteps([]);
-      setAccount(await trade!.setUpAccount({onStep}));
+      const made = await trade!.setUpAccount({onStep: stepsFor(live)});
+      if (live()) setAccount(made);
     });
   const loadCatalog = () =>
-    run('catalog', 'Load catalog', async () => {
+    run('catalog', 'Load catalog', async (live) => {
       setPrices(null);
       setChart(null);
       setErrors((prev) => ({...prev, market: undefined}));
       const items = await trade!.catalog();
+      if (!live()) return;
       setCatalog(items);
       setCatalogMarket(items.some((item) => item.market === 'stock') ? 'stock' : 'coin');
-      // Prices are not part of the SDK: a failed read leaves the catalog as it is, and says which read failed.
+      // Prices are not part of the SDK: a failed read, or no BaaS API URL to read from, leaves the catalog as it is
+      // and says which read failed.
       diag('sdk', 'market: prices started');
-      const found = await loadPrices(await marketRequest(), items);
+      let found: CatalogPrices;
+      try {
+        found = await loadPrices(await marketRequest(), items);
+      } catch (e) {
+        found = {prices: new Map(), problems: [errorLine(e)]};
+      }
+      if (!live()) return;
       setPrices(found.prices);
       const priced = [...found.prices.values()].filter((p) => p.price !== null).length;
       diag(found.problems.length ? 'err' : 'sdk', `market: prices for ${priced} of ${items.length}${found.problems.length ? `, ${found.problems.length} read(s) failed` : ''}`);
       if (found.problems.length) setErrors((prev) => ({...prev, market: `prices: ${found.problems.join(' · ')}`}));
     });
   const getQuote = () =>
-    run('quote', 'Get quote', async () => {
+    run('quote', 'Get quote', async (live) => {
       setQuote(null);
       // A decimal comma reads as a dot: the SDK takes only `0.02`.
       const typed = amount.trim();
@@ -246,34 +266,39 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
           `min ${made.minimumAmountOut}/${made.tokenOutDecimals} fee ${made.feeAmount} transfer ${made.transferFee ?? '-'} ` +
           `${made.executionMethod} until ${made.validUntil}`,
       );
-      setQuote(made);
+      if (live()) setQuote(made);
     });
   const execute = () =>
     refuseReadOnly('trade') ||
-    run('trade', 'Execute', async () => {
+    run('trade', 'Execute', async (live) => {
       // SECURITY: checked again at the moment of sending, whatever the buttons showed.
       const refusal = checkTerms(built.current.environment, quote!);
       if (refusal) throw new Error(refusal);
       await whileTrading(async () => {
         setSteps([]);
         setOrder(null);
-        setOrder(await trade!.execute(quote!, {onStep}));
+        const made = await trade!.execute(quote!, {onStep: stepsFor(live)});
+        if (live()) setOrder(made);
       });
     });
   const resume = (open: TradeOpenOrder) =>
     refuseReadOnly('trade') ||
-    run('trade', 'Resume', async () => {
-      // SECURITY: an open order's terms get the same cap; the order carries no transfer fee.
-      const refusal = checkTerms(built.current.environment, open);
+    run('trade', 'Resume', async (live) => {
+      // SECURITY: the cap of Execute, with the transfer fee of the quote that made the order (see checkResume).
+      const held = quoteForResume(open, quote);
+      const refusal = checkResume(built.current.environment, open, held, built.current.chainId);
       if (refusal) throw new Error(refusal);
       await whileTrading(async () => {
         setSteps([]);
         setOrder(null);
-        setOrder(await trade!.resume(open.orderId, quoteForResume(open, quote), {onStep}));
+        const made = await trade!.resume(open.orderId, held, {onStep: stepsFor(live)});
+        if (live()) setOrder(made);
       });
     });
 
   const pickSymbol = (item: TradeCatalogItem) => {
+    // While a call runs the rows wait: a chart call would end the screen's busy state before that call ends.
+    if (busyRef.current) return;
     diag('tap', `catalog ${item.market} symbol`);
     setMarket(item.market);
     setSymbol(item.symbol);
@@ -282,12 +307,14 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
     if (!prices) return setChart(null);
     if (!price || price.id === null) return setChart({symbol: item.symbol, line: `no market data for ${item.symbol}`});
     const {id, scale} = price;
-    run('market', `Chart ${item.symbol}`, async () => {
+    run('market', `Chart ${item.symbol}`, async (live) => {
       setChart({symbol: item.symbol, line: 'loading the chart…'});
       try {
-        setChart({symbol: item.symbol, points: await loadHistory(await marketRequest(), id, scale)});
+        const points = await loadHistory(await marketRequest(), id, scale);
+        if (live()) setChart({symbol: item.symbol, points});
       } catch (e) {
-        setChart({symbol: item.symbol, line: `chart: ${errorLine(e)}`});
+        const line = `chart: ${errorLine(e)}`;
+        if (live()) setChart({symbol: item.symbol, line});
       }
     });
   };
@@ -370,6 +397,7 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
                   <TouchableOpacity
                     style={[styles.symbolRow, item.symbol === symbol && item.market === market ? styles.symbolRowOn : null]}
                     onPress={() => pickSymbol(item)}
+                    disabled={!isIdle}
                     accessibilityRole="button"
                     accessibilityLabel={`${item.symbol} ${item.market}`}>
                     <Text style={styles.symbolName}>{item.symbol}</Text>
@@ -455,7 +483,7 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
         </View>
         {ordersLine ? <Text style={[styles.hint, ordersLine.failed && styles.error]}>{ordersLine.text}</Text> : null}
         {openOrders?.map((open) => {
-          const refusal = checkTerms(environment, open);
+          const refusal = checkResume(environment, open, quoteForResume(open, quote), built.current.chainId);
           return (
             <View key={open.orderId} style={styles.list}>
               <Line label="Order" value={open.orderId} />

@@ -1,4 +1,4 @@
-import {bearerFromKey, clearKeyLogin, loginWithOwnerKey} from '../keyLogin';
+import {bearerFromKey, clearKeyLogin, LOGIN_TIMEOUT_MS, loginWithOwnerKey} from '../keyLogin';
 
 // The contract's synthetic test key 1; it holds nothing.
 const KEY_1 = `0x${'01'.repeat(32)}`;
@@ -87,5 +87,18 @@ describe('bearerFromKey', () => {
     await bearerFromKey(PARAMS, () => NOW_MS, fn);
     await bearerFromKey({...PARAMS, companyId: '00000000-0000-0000-0000-000000000001'}, () => NOW_MS, fn);
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe('a login with no answer', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('gives up after the timeout, so the screens are free again', async () => {
+    jest.useFakeTimers();
+    const fn = (_url: string, init: {signal?: AbortSignal}) =>
+      new Promise<never>((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    const pending = loginWithOwnerKey(PARAMS, () => NOW_MS, fn);
+    jest.advanceTimersByTime(LOGIN_TIMEOUT_MS);
+    await expect(pending).rejects.toThrow(`no answer in ${LOGIN_TIMEOUT_MS / 1000} s`);
   });
 });

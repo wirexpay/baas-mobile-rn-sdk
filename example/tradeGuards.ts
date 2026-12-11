@@ -79,3 +79,28 @@ export const checkTerms = (environment: ExampleEnvironment, terms: TradeTerms): 
   const cents = worthCents(terms);
   return cents === null ? UNREADABLE : overCap(cents);
 };
+
+/** The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, the transfer fee. */
+const BEFORE_FUNDING = new Set(['store', 'submit', 'fundRequest', 'fundExecute']);
+/** Base, where a buy's funding is a plain transfer with no fee. */
+const BASE_CHAIN_ID = '8453';
+const FEE_UNKNOWN = `${CAP}, and this order's transfer fee is not known: resume it with the quote that made it, in the same run.`;
+
+/**
+ * Before Resume. An open order carries no transfer fee, so the quote that made the order, when this run holds it, is
+ * checked instead, fee included. Without that quote, a production buy whose funding is still ahead on Arc is
+ * refused: the CCTP fee the funding adds cannot be read from the order.
+ */
+export const checkResume = (
+  environment: ExampleEnvironment,
+  order: TradeTerms & {orderId: string; nextStep?: string | null},
+  heldQuote: (TradeTerms & {orderId: string}) | null,
+  chainId: string,
+): string | null => {
+  if (environment !== 'production') return null;
+  if (heldQuote && heldQuote.orderId === order.orderId) return checkTerms(environment, heldQuote);
+  const refusal = checkTerms(environment, order);
+  if (refusal) return refusal;
+  const fundingAhead = order.side === 'buy' && order.nextStep != null && BEFORE_FUNDING.has(order.nextStep);
+  return fundingAhead && chainId.trim() !== BASE_CHAIN_ID ? FEE_UNKNOWN : null;
+};

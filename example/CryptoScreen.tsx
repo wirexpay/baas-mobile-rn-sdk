@@ -24,7 +24,7 @@ import {capForQuote, checkSendAmount, leaves} from './cryptoGuards';
 import {shortId, typedAmount} from './tradeGuards';
 import {CRYPTO_HINTS, cryptoStepLogLine, heldFor, holdQuote, isDeliveryCheckable, showUnixTime} from './cryptoView';
 import {diag} from './diagLog';
-import {getSettings, onConfigChange, shownConfigValue} from './exampleConfig';
+import {getSettings, onConfigChange, shownConfigValue, type ExampleEnvironment} from './exampleConfig';
 import {radius, T} from './theme';
 import {identitySummary, READ_ONLY} from './tradeIdentity';
 import {currentIdentity, tradeKey} from './tradeSdk';
@@ -57,6 +57,10 @@ export default function CryptoScreen(): React.JSX.Element {
   const [pending, setPending] = useState<PendingSend[] | null>(null);
   const [family, setFamily] = useState<WalletFamily>('EVM');
   const [deposit, setDeposit] = useState<DepositAddress | null>(null);
+  // Moves on each new Crypto, so a call that started before it shows nothing and holds no quote.
+  const epoch = useRef(0);
+  // The screen's one call at a time, read at once: the busy state lags a render behind.
+  const busyRef = useRef(false);
 
   // One Crypto per environment, chain and key address; its quotes and everything shown go with the old one.
   useEffect(
@@ -65,6 +69,7 @@ export default function CryptoScreen(): React.JSX.Element {
         if (tradeKey() === built.current.key) return;
         built.current = buildExampleCrypto();
         diag('sdk', `crypto: rebuilt${built.current.error ? ' (not ready)' : ''}`);
+        epoch.current += 1;
         held.current = [];
         setErrors({});
         setBalances(null);
@@ -82,52 +87,72 @@ export default function CryptoScreen(): React.JSX.Element {
   const {crypto, environment} = built.current;
   const amountRefusal = checkSendAmount(environment, token, typedAmount(amount));
 
-  const run = useCallback(async (panel: Panel, label: string, call: (engine: Crypto) => Promise<void>): Promise<void> => {
-    const engine = built.current.crypto;
-    if (!engine) return;
-    diag('tap', label);
-    diag('sdk', `crypto: ${label} started`);
-    setBusy(label);
-    setErrors((prev) => ({...prev, [panel]: undefined}));
-    try {
-      await call(engine);
-      diag('sdk', `crypto: ${label} done`);
-    } catch (e) {
-      // The line is made here: Hermes cannot read the catch variable from a state updater that runs later.
-      const line = errorLine(e, CRYPTO_HINTS);
-      // The whole line, as the panel shows it: reason, step, route and HTTP status. It carries no key and no token.
-      diag('err', `crypto: ${label} failed: ${line}`);
-      setErrors((prev) => ({...prev, [panel]: line}));
-    } finally {
-      setBusy(null);
-    }
-  }, []);
+  // One call at a time, on the Crypto and environment of its start. `live` turns false when the Config builds another
+  // Crypto: the call's result, steps and error then go to the log only, and it holds no quote. The screen stays busy
+  // until the call ends.
+  const run = useCallback(
+    async (
+      panel: Panel,
+      label: string,
+      call: (engine: Crypto, env: ExampleEnvironment, live: () => boolean) => Promise<void>,
+    ): Promise<void> => {
+      const {crypto: engine, environment: env} = built.current;
+      if (!engine || busyRef.current) return;
+      const at = epoch.current;
+      const live = (): boolean => at === epoch.current;
+      busyRef.current = true;
+      diag('tap', label);
+      diag('sdk', `crypto: ${label} started`);
+      setBusy(label);
+      setErrors((prev) => ({...prev, [panel]: undefined}));
+      try {
+        await call(engine, env, live);
+        diag('sdk', live() ? `crypto: ${label} done` : `crypto: ${label} done after a Config change, not shown`);
+      } catch (e) {
+        // The line is made here: Hermes cannot read the catch variable from a state updater that runs later.
+        const line = errorLine(e, CRYPTO_HINTS);
+        // The whole line, as the panel shows it: reason, step, route and HTTP status. It carries no key and no token.
+        diag('err', `crypto: ${label} failed: ${line}`);
+        if (live()) setErrors((prev) => ({...prev, [panel]: line}));
+      } finally {
+        busyRef.current = false;
+        setBusy(null);
+      }
+    },
+    [],
+  );
 
-  const onStep = useCallback((event: CryptoStepEvent) => {
-    diag('sdk', cryptoStepLogLine(event));
-    setSteps((prev) => {
-      const row = {step: event.step, state: event.state, reason: event.reason, transactionHash: event.transactionHash};
-      const at = prev.findIndex((r) => r.step === event.step);
-      return at < 0 ? [...prev, row] : prev.map((r, i) => (i === at ? row : r));
-    });
-  }, []);
+  const stepsFor = useCallback(
+    (live: () => boolean) => (event: CryptoStepEvent) => {
+      diag('sdk', cryptoStepLogLine(event));
+      if (!live()) return;
+      setSteps((prev) => {
+        const row = {step: event.step, state: event.state, reason: event.reason, transactionHash: event.transactionHash};
+        const at = prev.findIndex((r) => r.step === event.step);
+        return at < 0 ? [...prev, row] : prev.map((r, i) => (i === at ? row : r));
+      });
+    },
+    [],
+  );
 
-  // SECURITY: what the quote makes leave is valued on fresh balances, at the moment of sending.
-  const refuseByCap = async (engine: Crypto, subject: SendQuote): Promise<void> => {
+  // SECURITY: what the quote makes leave is valued on fresh balances, at the moment of sending, against the cap of
+  // the environment the Crypto in use was built for. A Config change during the read stops the call before it sends.
+  const refuseByCap = async (engine: Crypto, env: ExampleEnvironment, subject: SendQuote, live: () => boolean): Promise<void> => {
     const rows = await engine.balances();
+    if (!live()) throw new Error('the Config changed while the balances were read: nothing was sent');
     setBalances(rows);
-    const refusal = capForQuote(built.current.environment, subject, rows);
+    const refusal = capForQuote(env, subject, rows);
     if (refusal) throw new Error(refusal);
   };
 
   const readBalances = () =>
-    run('balances', 'Read balances', async (engine) => {
+    run('balances', 'Read balances', async (engine, _env, live) => {
       const rows = await engine.balances();
-      setBalances(rows);
       diag('sdk', `crypto: ${rows.length} balances: ${rows.map((r) => r.symbol).join(', ')}`);
+      if (live()) setBalances(rows);
     });
   const getQuote = () =>
-    run('send', 'Get quote', async (engine) => {
+    run('send', 'Get quote', async (engine, _env, live) => {
       setQuote(null);
       // A decimal comma reads as a dot: the SDK takes only `0.02`.
       const typed = amount.trim();
@@ -140,6 +165,7 @@ export default function CryptoScreen(): React.JSX.Element {
         `crypto: quote ${shortId(made.sendId)} rail ${made.rail} amount ${made.amount} fee ${made.fee} arrives ${made.arrives} ` +
           `pays ${made.payUnits}${made.unwrap ? ' unwrapping' : ''} until ${made.validUntil}`,
       );
+      if (!live()) return;
       held.current = holdQuote(held.current, made);
       setQuote(made);
     });
@@ -152,31 +178,42 @@ export default function CryptoScreen(): React.JSX.Element {
 
   const send = () =>
     refuseReadOnly('send') ||
-    run('send', 'Send', async (engine) => {
-      await refuseByCap(engine, quote!);
+    run('send', 'Send', async (engine, env, live) => {
+      await refuseByCap(engine, env, quote!, live);
       setSteps([]);
       setResult(null);
       setStatus(null);
-      const sent = await engine.send(quote!, {onStep});
-      setResult(sent);
+      const sent = await engine.send(quote!, {onStep: stepsFor(live)});
       diag('sdk', `crypto: sent ${shortId(sent.sendId)} rail ${sent.rail}${sent.transactionHash ? ` tx ${shortId(sent.transactionHash)}` : ''}`);
+      if (live()) setResult(sent);
     });
-  const checkDelivery = () => run('send', 'Check delivery', async (engine) => setStatus(await engine.sendStatus(result!)));
-  const loadPending = () => run('pending', 'Load pending', async (engine) => setPending(await engine.pendingSends()));
+  const checkDelivery = () =>
+    run('send', 'Check delivery', async (engine, _env, live) => {
+      const read = await engine.sendStatus(result!);
+      if (live()) setStatus(read);
+    });
+  const loadPending = () =>
+    run('pending', 'Load pending', async (engine, _env, live) => {
+      const rows = await engine.pendingSends();
+      if (live()) setPending(rows);
+    });
   const resume = (heldQuote: SendQuote) =>
     refuseReadOnly('pending') ||
-    run('pending', 'Resume', async (engine) => {
+    run('pending', 'Resume', async (engine, env, live) => {
       // SECURITY: a resume still sends the execute, so the same cap applies to the held quote.
-      await refuseByCap(engine, heldQuote);
+      await refuseByCap(engine, env, heldQuote, live);
       setSteps([]);
       setResult(null);
       setStatus(null);
-      setResult(await engine.resumeSend(heldQuote.sendId, heldQuote, {onStep}));
+      const resumed = await engine.resumeSend(heldQuote.sendId, heldQuote, {onStep: stepsFor(live)});
+      if (live()) setResult(resumed);
     });
   const getDeposit = () =>
-    run('deposit', 'Get deposit address', async (engine) => {
+    run('deposit', 'Get deposit address', async (engine, _env, live) => {
       setDeposit(null);
       const made = await engine.depositAddress({family});
+      // SECURITY: an address read for the old identity is never shown under the new one.
+      if (!live()) return;
       setDeposit(made);
       diag('sdk', `crypto: deposit ${made.family} with ${made.networks.length} networks`);
     });

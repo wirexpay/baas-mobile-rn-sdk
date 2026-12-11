@@ -206,7 +206,10 @@ export const showPrice = (price: number | null): string => {
 /** Display only: "+1.23%" or "-0.40%". */
 export const showChange = (pct: number | null): string => (pct === null ? '—' : `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`);
 
-type FetchLike = (url: string, init: {headers: Record<string, string>}) => Promise<{ok: boolean; status: number; json: () => Promise<unknown>}>;
+type FetchLike = (url: string, init: {headers: Record<string, string>; signal?: AbortSignal}) => Promise<{ok: boolean; status: number; json: () => Promise<unknown>}>;
+
+/** How long one market read may take before it counts as failed. */
+export const MARKET_TIMEOUT_MS = 20_000;
 
 export interface MarketRequest {
   /** The BaaS API host, https, with no path. */
@@ -229,8 +232,21 @@ async function getJson(
   const search = query.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
   const headers: Record<string, string> = {Authorization: `Bearer ${request.bearer}`};
   if (chainId) headers['X-Chain-Id'] = chainId;
-  const res = await fetchImpl(`${base}${path}${search ? `?${search}` : ''}`, {headers});
-  const body: unknown = await res.json().catch(() => null);
+  // A read that never ends would hold Load catalog and the chart: it fails after MARKET_TIMEOUT_MS instead.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), MARKET_TIMEOUT_MS);
+  let res: Awaited<ReturnType<FetchLike>>;
+  let body: unknown;
+  try {
+    res = await fetchImpl(`${base}${path}${search ? `?${search}` : ''}`, {headers, signal: abort.signal});
+    body = await res.json().catch(() => null);
+  } catch (e) {
+    if (abort.signal.aborted) throw new Error(`GET ${path.replace('/api/v1', '')}: no answer in ${MARKET_TIMEOUT_MS / 1000} s`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (abort.signal.aborted) throw new Error(`GET ${path.replace('/api/v1', '')}: no answer in ${MARKET_TIMEOUT_MS / 1000} s`);
   if (!res.ok) {
     const reason = isRecord(body) && typeof body.error_reason === 'string' ? ` (${body.error_reason})` : '';
     throw new Error(`GET ${path.replace('/api/v1', '')} → HTTP ${res.status}${reason}`);

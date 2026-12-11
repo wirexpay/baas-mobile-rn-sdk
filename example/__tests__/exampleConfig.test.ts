@@ -18,6 +18,18 @@ afterEach(() => {
   global.fetch = realFetch;
 });
 
+describe('shownConfigValue', () => {
+  it('shows a checkout token, an email and a cardholder name by length only, and a 3DS URL by its origin', () => {
+    const config = freshConfig();
+    expect(config.shownConfigValue('checkoutToken', 'fake-short-token')).toBe('<16 chars>');
+    expect(config.shownConfigValue('userEmail', 'user@example.com')).toBe('<16 chars>');
+    expect(config.shownConfigValue('cardholderName', 'Test Holder')).toBe('<11 chars>');
+    const shown = config.shownConfigValue('threeDsUrl', 'https://3ds.example.invalid/challenge/abc?session=fake-session#frag');
+    expect(shown).toContain('https://3ds.example.invalid/challenge');
+    expect(shown).not.toContain('fake-session');
+  });
+});
+
 describe('exampleConfig sources', () => {
   it('applies a seed link', () => {
     const config = freshConfig();
