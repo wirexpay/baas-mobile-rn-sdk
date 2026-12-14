@@ -39,11 +39,14 @@ CocoaPods and Maven Central.
 ## Trade: a test trade
 
 The **Trade** screen runs a real stock or coin trade. A full trade runs on `production` only, with small
-real amounts, and the screen refuses a trade worth more than 10 USD there.
+real amounts, and the screen refuses a trade worth more than 10 USD there. On Arc the SDK reads Circle's fee again
+when it funds a buy, up to 5 USDC, so the cap counts that largest fee: a production buy on Arc is at most 5 USD.
 
 1. **Fill in the Config screen:** `environment`, `chainId`, `companyId`, `baasApiUrl` (the BaaS API host,
    without `/api`) and `ownerKey`, the test user's key exported from the company's web app.
    - The key stays in memory only. A seed link can fill every field but `ownerKey`.
+   - A change on the Config screen builds a new `Trade` and `Crypto`. A call that still runs keeps the bearer, the
+     host and the key it started with.
    - With no `bearer`, the app gets one from the key through `POST /api/v1/user/authorize`, on
      `baasApiUrl`, which must be set. A pasted `bearer` wins.
    - With a `bearer` and no `ownerKey`, the Trade and Crypto screens read only. They read the account, the

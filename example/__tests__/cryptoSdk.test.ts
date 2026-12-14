@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 
 describe('cryptoSdk', () => {
-  it('builds with the config, and reads the bearer per call so a pasted one wins', async () => {
+  it('builds with the config, and keeps the bearer of that moment when the Config changes', async () => {
     setSecret('ownerKey', KEY_1);
     setSetting('chainId', '5042');
     setSetting('environment', 'production');
@@ -26,6 +26,7 @@ describe('cryptoSdk', () => {
     expect(input.environment).toBe('production');
     expect(input.chainId).toBe(5042);
     expect(input.signer.address).toBe('0x1a642f0E3c3aF545E7AcBD38b07251B3990914F1');
+    setSecret('bearer', 'fake-other-bearer');
     expect(await input.tokenProvider.accessToken()).toBe('fake-pasted-bearer');
   });
 

@@ -146,9 +146,9 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
   }, [isShown, orders, readOrders]);
 
   const {trade, environment} = built.current;
-  // SECURITY: the cap reads the environment the Trade in use was built for.
-  const amountRefusal = checkBuyAmount(environment, side, typedAmount(amount));
-  const quoteRefusal = quote ? checkTerms(environment, quote) : null;
+  // SECURITY: the cap reads the environment and the chain the Trade in use was built for.
+  const amountRefusal = checkBuyAmount(environment, side, typedAmount(amount), built.current.chainId);
+  const quoteRefusal = quote ? checkTerms(environment, quote, built.current.chainId) : null;
 
   // One call at a time. `live` turns false when the Config builds another Trade: the call's result, steps and error
   // then go to the log only, so nothing of the old Trade shows under the new identity. The screen stays busy until the
@@ -229,6 +229,8 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
     });
   const loadCatalog = () =>
     run('catalog', 'Load catalog', async (live) => {
+      // The Trade in use when the call starts: its host and bearer read the prices too.
+      const current = built.current;
       setPrices(null);
       setChart(null);
       setErrors((prev) => ({...prev, market: undefined}));
@@ -241,7 +243,7 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
       diag('sdk', 'market: prices started');
       let found: CatalogPrices;
       try {
-        found = await loadPrices(await marketRequest(), items);
+        found = await loadPrices(await marketRequest(current), items);
       } catch (e) {
         found = {prices: new Map(), problems: [errorLine(e)]};
       }
@@ -271,8 +273,9 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
   const execute = () =>
     refuseReadOnly('trade') ||
     run('trade', 'Execute', async (live) => {
-      // SECURITY: checked again at the moment of sending, whatever the buttons showed.
-      const refusal = checkTerms(built.current.environment, quote!);
+      // SECURITY: checked again at the moment of sending, whatever the buttons showed, for the environment and chain
+      // of the Trade in use, with Circle's largest fee reserved on Arc.
+      const refusal = checkTerms(built.current.environment, quote!, built.current.chainId);
       if (refusal) throw new Error(refusal);
       await whileTrading(async () => {
         setSteps([]);
@@ -284,7 +287,8 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
   const resume = (open: TradeOpenOrder) =>
     refuseReadOnly('trade') ||
     run('trade', 'Resume', async (live) => {
-      // SECURITY: the cap of Execute, with the transfer fee of the quote that made the order (see checkResume).
+      // SECURITY: the cap of Execute, on the terms of the quote that made the order when this run holds it, with
+      // Circle's largest fee reserved while an Arc funding is ahead (see checkResume).
       const held = quoteForResume(open, quote);
       const refusal = checkResume(built.current.environment, open, held, built.current.chainId);
       if (refusal) throw new Error(refusal);
@@ -308,9 +312,10 @@ export default function TradeScreen({isShown = true}: {isShown?: boolean}): Reac
     if (!price || price.id === null) return setChart({symbol: item.symbol, line: `no market data for ${item.symbol}`});
     const {id, scale} = price;
     run('market', `Chart ${item.symbol}`, async (live) => {
+      const current = built.current;
       setChart({symbol: item.symbol, line: 'loading the chart…'});
       try {
-        const points = await loadHistory(await marketRequest(), id, scale);
+        const points = await loadHistory(await marketRequest(current), id, scale);
         if (live()) setChart({symbol: item.symbol, points});
       } catch (e) {
         const line = `chart: ${errorLine(e)}`;

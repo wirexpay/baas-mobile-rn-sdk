@@ -1,7 +1,8 @@
 import {createTrade, type Hex, type Trade, type TradeSigner} from '@wirexapp/mobile-sdk';
-import {bytesToHex, hexToBytes} from '@noble/hashes/utils';
+import {keccak_256} from '@noble/hashes/sha3';
+import {bytesToHex, hexToBytes, utf8ToBytes} from '@noble/hashes/utils';
 
-import {getBearer, getSecret, getSettings, type ExampleEnvironment} from './exampleConfig';
+import {bearerFor, bearerSnapshot, getSecret, getSettings, type ExampleEnvironment} from './exampleConfig';
 import {isOwnerKeyShaped, ownerAddress, parseOwnerKey, signPersonalHash} from './testSigner';
 import type {MarketRequest} from './marketData';
 import {configuredApiHost, tradeIdentity, type TradeIdentity} from './tradeIdentity';
@@ -24,11 +25,18 @@ export const currentIdentity = (): TradeIdentity =>
     createTestSigner,
   );
 
-/** What a `Trade` is built from: a new one is made when this changes. */
+/** A short hash of the bearer, so the key tells two bearers apart without holding either. */
+const fingerprint = (text: string): string => (text ? bytesToHex(keccak_256(utf8ToBytes(text))).slice(0, 16) : '');
+
+/**
+ * What a `Trade` or a `Crypto` is built from: a new one is made when this changes. The company, the host and the
+ * bearer are part of it, because the surface's token provider keeps the ones it was built with.
+ */
 export const tradeKey = (): string => {
   const identity = currentIdentity();
   const mode = identity.readOnly ? 'read-only' : 'key';
-  return `${getSettings().environment}|${identity.chainId}|${identity.signer?.address ?? ''}|${mode}`;
+  const {environment, companyId, baasApiUrl} = getSettings();
+  return [environment, identity.chainId, identity.signer?.address ?? '', mode, companyId, baasApiUrl.trim(), fingerprint(getSecret('bearer'))].join('|');
 };
 
 /** FOR TESTING ONLY: signs each 32-byte hash the SDK hands over with the test user's key. */
@@ -43,34 +51,39 @@ export const createTestSigner = (keyText: string): TradeSigner => {
   };
 };
 
-/** `chainId`: the chain the Trade was built for, which the resume cap reads. */
-export type BuiltTrade =
-  | {key: string; environment: ExampleEnvironment; chainId: string; trade: Trade; error: null}
-  | {key: string; environment: ExampleEnvironment; chainId: string; trade: null; error: string};
+/**
+ * `chainId`: the chain the Trade was built for, which the caps read. `bearer`: its own token provider, bound to the
+ * Config screen's values when it was built. `baasApiUrl`: the host its key login and the market reads use.
+ */
+type BuiltTradeBase = {key: string; environment: ExampleEnvironment; chainId: string; baasApiUrl: string; bearer: () => Promise<string>};
+export type BuiltTrade = (BuiltTradeBase & {trade: Trade; error: null}) | (BuiltTradeBase & {trade: null; error: string});
 
-/** One `Trade` from the Config screen. The bearer is read per call, so a pasted one still wins. */
+/** One `Trade` from the Config screen. Its token provider keeps the values of this moment: a change builds another. */
 export const buildExampleTrade = (): BuiltTrade => {
   const key = tradeKey();
-  const {environment} = getSettings();
+  const {environment, baasApiUrl} = getSettings();
   const identity = currentIdentity();
-  const fail = (error: string): BuiltTrade => ({key, environment, chainId: identity.chainId, trade: null, error});
+  const bearer = bearerFor(bearerSnapshot());
+  const base: BuiltTradeBase = {key, environment, chainId: identity.chainId, baasApiUrl, bearer};
+  const fail = (error: string): BuiltTrade => ({...base, trade: null, error});
   if (!/^\d+$/.test(identity.chainId)) return fail('Set the chain id on the Config screen, or paste a bearer that names one');
   if (!identity.signer) return fail(identity.problem ?? 'Set the owner key, or a bearer, on the Config screen');
   try {
     const trade = createTrade({
       environment,
       chainId: Number(identity.chainId),
-      tokenProvider: {accessToken: getBearer},
+      tokenProvider: {accessToken: bearer},
       signer: identity.signer,
     });
-    return {key, environment, chainId: identity.chainId, trade, error: null};
+    return {...base, trade, error: null};
   } catch (e) {
     return fail(errorLine(e));
   }
 };
 
-/** Where the catalog's prices come from: the BaaS API host and the Trade screen's bearer. Not an SDK call. */
-export const marketRequest = async (): Promise<MarketRequest> => {
-  const {baasApiUrl} = getSettings();
-  return {baseUrl: configuredApiHost(baasApiUrl), bearer: await getBearer(), chainId: currentIdentity().chainId};
-};
+/** Where the catalog's prices come from: the host and the bearer of the Trade in use. Not an SDK call. */
+export const marketRequest = async (built: Pick<BuiltTrade, 'baasApiUrl' | 'bearer' | 'chainId'>): Promise<MarketRequest> => ({
+  baseUrl: configuredApiHost(built.baasApiUrl),
+  bearer: await built.bearer(),
+  chainId: built.chainId,
+});
