@@ -66,30 +66,65 @@ export const worthCents = (terms: TradeTerms): bigint | null => {
 // SECURITY: the cap keeps a production run to a small real amount. It is checked on the typed buy
 // amount, on the quote, again at Execute, and on an open order's terms before Resume.
 
-/** Before the quote: a production buy's typed amount. A sale's amount is in tokens, so its check waits for the quote. */
-export const checkBuyAmount = (environment: ExampleEnvironment, side: 'buy' | 'sell', amountText: string): string | null => {
-  if (environment !== 'production' || side !== 'buy' || !amountText.trim()) return null;
-  const units = usdTextToUnits(amountText);
-  return units === null ? UNREADABLE : overCap(ceilCents(units, USD_DECIMALS));
-};
-
-/** On a quote, and on an open order's terms: refused over the cap, or when the worth cannot be read. */
-export const checkTerms = (environment: ExampleEnvironment, terms: TradeTerms): string | null => {
-  if (environment !== 'production') return null;
-  const cents = worthCents(terms);
-  return cents === null ? UNREADABLE : overCap(cents);
-};
-
-/** The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, the transfer fee. */
-const BEFORE_FUNDING = new Set(['store', 'submit', 'fundRequest', 'fundExecute']);
+/**
+ * The largest fee the SDK lets an Arc buy's funding pay: it refuses a burn whose Circle fee is over 5 USDC. The SDK
+ * reads that fee again when it funds the buy, so the quote's `transferFee` is an estimate and bounds nothing.
+ */
+export const MAX_FUNDING_FEE_UNITS = 5_000_000n;
 /** Base, where a buy's funding is a plain transfer with no fee. */
-const BASE_CHAIN_ID = '8453';
-const FEE_UNKNOWN = `${CAP}, and this order's transfer fee is not known: resume it with the quote that made it, in the same run.`;
+const BASE_CHAIN_ID = 8453;
+/** The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, Circle's fee. */
+const BEFORE_FUNDING = new Set(['store', 'submit', 'fundRequest', 'fundExecute']);
+
+// The SDK reads the chain as a number, so `08453` is Base to it: the cap reads it the same way. A chain that is not a
+// number counts as Arc, which reserves the fee.
+const onArc = (chainId: string): boolean => Number(chainId.trim()) !== BASE_CHAIN_ID;
+const FEE_RESERVE_CENTS = ceilCents(MAX_FUNDING_FEE_UNITS, USD_DECIMALS);
+const overCapWithFee = (cents: bigint): string | null =>
+  cents > PRODUCTION_CAP_CENTS ? `${CAP}, and this buy can spend ${showCents(cents)} USD with Circle's largest fee on Arc.` : null;
 
 /**
- * Before Resume. An open order carries no transfer fee, so the quote that made the order, when this run holds it, is
- * checked instead, fee included. Without that quote, a production buy whose funding is still ahead on Arc is
- * refused: the CCTP fee the funding adds cannot be read from the order.
+ * The most a trade can spend, in cents: a sale's estimate; a buy's amount, plus, while its funding on Arc is still
+ * ahead, the largest fee the SDK accepts instead of the quote's estimate. Null when it cannot be read.
+ */
+export const ceilingCents = (terms: TradeTerms, chainId: string, fundingAhead: boolean): bigint | null => {
+  if (terms.side !== 'buy' || !fundingAhead || !onArc(chainId)) return worthCents(terms);
+  if (!UNITS.test(terms.amountIn) || !isDecimals(terms.tokenInDecimals)) return null;
+  return ceilCents(BigInt(terms.amountIn), terms.tokenInDecimals) + FEE_RESERVE_CENTS;
+};
+
+const checkCeiling = (terms: TradeTerms, chainId: string, fundingAhead: boolean): string | null => {
+  const cents = ceilingCents(terms, chainId, fundingAhead);
+  if (cents === null) return UNREADABLE;
+  const reserved = terms.side === 'buy' && fundingAhead && onArc(chainId);
+  return reserved ? overCapWithFee(cents) : overCap(cents);
+};
+
+/**
+ * Before the quote: a production buy's typed amount, with Circle's largest fee reserved on Arc. A sale's amount is in
+ * tokens, so its check waits for the quote.
+ */
+export const checkBuyAmount = (
+  environment: ExampleEnvironment,
+  side: 'buy' | 'sell',
+  amountText: string,
+  chainId: string,
+): string | null => {
+  if (environment !== 'production' || side !== 'buy' || !amountText.trim()) return null;
+  const units = usdTextToUnits(amountText);
+  if (units === null) return UNREADABLE;
+  const cents = ceilCents(units, USD_DECIMALS);
+  return onArc(chainId) ? overCapWithFee(cents + FEE_RESERVE_CENTS) : overCap(cents);
+};
+
+/** On a quote, and again at Execute: the funding of a new order is always ahead. */
+export const checkTerms = (environment: ExampleEnvironment, terms: TradeTerms, chainId: string): string | null =>
+  environment === 'production' ? checkCeiling(terms, chainId, true) : null;
+
+/**
+ * Before Resume. An open order carries no transfer fee, so the quote that made the order, when this run holds it,
+ * gives the terms. A buy whose funding is still ahead on Arc reserves Circle's largest fee either way; one past its
+ * funding paid the fee already.
  */
 export const checkResume = (
   environment: ExampleEnvironment,
@@ -98,9 +133,7 @@ export const checkResume = (
   chainId: string,
 ): string | null => {
   if (environment !== 'production') return null;
-  if (heldQuote && heldQuote.orderId === order.orderId) return checkTerms(environment, heldQuote);
-  const refusal = checkTerms(environment, order);
-  if (refusal) return refusal;
+  const terms = heldQuote && heldQuote.orderId === order.orderId ? heldQuote : order;
   const fundingAhead = order.side === 'buy' && order.nextStep != null && BEFORE_FUNDING.has(order.nextStep);
-  return fundingAhead && chainId.trim() !== BASE_CHAIN_ID ? FEE_UNKNOWN : null;
+  return checkCeiling(terms, chainId, fundingAhead);
 };

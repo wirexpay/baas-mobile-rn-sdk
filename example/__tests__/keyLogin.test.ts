@@ -82,10 +82,13 @@ describe('bearerFromKey', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('logs in again for another company', async () => {
+  it('logs in again for another company, and keeps the bearer of each', async () => {
     const {calls, fn} = fakeFetch(200, {access_token: 'fake-token', expires_at: 1700003600});
     await bearerFromKey(PARAMS, () => NOW_MS, fn);
     await bearerFromKey({...PARAMS, companyId: '00000000-0000-0000-0000-000000000001'}, () => NOW_MS, fn);
+    expect(calls).toHaveLength(2);
+    // A surface of the first config that still runs finds its bearer: the second login evicted nothing.
+    await bearerFromKey(PARAMS, () => NOW_MS, fn);
     expect(calls).toHaveLength(2);
   });
 });

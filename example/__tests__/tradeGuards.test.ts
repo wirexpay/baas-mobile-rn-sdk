@@ -1,4 +1,7 @@
-import {checkBuyAmount, checkResume, checkTerms, usdTextToUnits, worthCents, shortId, typedAmount} from '../tradeGuards';
+import {ceilingCents, checkBuyAmount, checkResume, checkTerms, usdTextToUnits, worthCents, shortId, typedAmount} from '../tradeGuards';
+
+const BASE = '8453';
+const ARC = '5042002';
 
 const buy = (amountIn: string, transferFee: string | null = null, tokenInDecimals = 6) => ({
   side: 'buy' as const,
@@ -26,12 +29,18 @@ describe('tradeGuards', () => {
   });
 
   it('refuses a typed production buy over 10 USD, and one it cannot read', () => {
-    expect(checkBuyAmount('production', 'buy', '10')).toBeNull();
-    expect(checkBuyAmount('production', 'buy', '10.000001')).toContain('worth 10.01 USD');
-    expect(checkBuyAmount('production', 'buy', '1,5')).toContain('cannot be read');
-    expect(checkBuyAmount('production', 'buy', '')).toBeNull();
-    expect(checkBuyAmount('test', 'buy', '500')).toBeNull();
-    expect(checkBuyAmount('production', 'sell', '500')).toBeNull();
+    expect(checkBuyAmount('production', 'buy', '10', BASE)).toBeNull();
+    expect(checkBuyAmount('production', 'buy', '10.000001', BASE)).toContain('worth 10.01 USD');
+    expect(checkBuyAmount('production', 'buy', '1,5', BASE)).toContain('cannot be read');
+    expect(checkBuyAmount('production', 'buy', '', BASE)).toBeNull();
+    expect(checkBuyAmount('test', 'buy', '500', BASE)).toBeNull();
+    expect(checkBuyAmount('production', 'sell', '500', BASE)).toBeNull();
+  });
+
+  it("reserves Circle's largest fee for a typed Arc buy", () => {
+    expect(checkBuyAmount('production', 'buy', '5', ARC)).toBeNull();
+    expect(checkBuyAmount('production', 'buy', '5.01', ARC)).toContain('can spend 10.01 USD');
+    expect(checkBuyAmount('production', 'sell', '500', ARC)).toBeNull();
   });
 
   it('rounds a worth up to the cent', () => {
@@ -41,22 +50,37 @@ describe('tradeGuards', () => {
   });
 
   it('counts the transfer fee into a buy, and reads an order with no fee', () => {
-    expect(checkTerms('production', buy('9990000'))).toBeNull();
-    expect(checkTerms('production', buy('9990000', '20000'))).toContain('worth 10.01 USD');
+    expect(checkTerms('production', buy('9990000'), BASE)).toBeNull();
+    expect(checkTerms('production', buy('9990000', '20000'), BASE)).toContain('worth 10.01 USD');
     const order = {side: 'buy' as const, amountIn: '10000000', tokenInDecimals: 6, estimatedAmountOut: '1', tokenOutDecimals: 18};
-    expect(checkTerms('production', order)).toBeNull();
+    expect(checkTerms('production', order, BASE)).toBeNull();
+  });
+
+  it("on Arc counts Circle's largest fee, not the quote's estimate", () => {
+    // The SDK reads the fee again at funding, up to 5 USDC: a 5.00 USD buy can spend 10.00 USD.
+    expect(ceilingCents(buy('5000000', '10000'), ARC, true)).toBe(1000n);
+    expect(checkTerms('production', buy('5000000', '10000'), ARC)).toBeNull();
+    expect(checkTerms('production', buy('5000001', '10000'), ARC)).toContain('can spend 10.01 USD');
+    // A sale pays no funding fee.
+    expect(checkTerms('production', sell('10000000'), ARC)).toBeNull();
+  });
+
+  it('reads the chain as a number, as the SDK does', () => {
+    expect(checkTerms('production', buy('10000000'), '08453')).toBeNull();
+    expect(checkBuyAmount('production', 'buy', '10', ' 8453 ')).toBeNull();
   });
 
   it('values a sale by the USDC it pays', () => {
-    expect(checkTerms('production', sell('10000000'))).toBeNull();
-    expect(checkTerms('production', sell('10000001'))).toContain('at most 10.00 USD');
+    expect(checkTerms('production', sell('10000000'), BASE)).toBeNull();
+    expect(checkTerms('production', sell('10000001'), BASE)).toContain('at most 10.00 USD');
   });
 
   it('refuses an unreadable worth on production only', () => {
-    expect(checkTerms('production', buy('12.5'))).toContain('cannot be read');
-    expect(checkTerms('production', {...sell('1'), tokenOutDecimals: -1})).toContain('cannot be read');
-    expect(checkTerms('test', buy('12.5'))).toBeNull();
-    expect(checkTerms('test', sell('999000000'))).toBeNull();
+    expect(checkTerms('production', buy('12.5'), BASE)).toContain('cannot be read');
+    expect(checkTerms('production', buy('12.5'), ARC)).toContain('cannot be read');
+    expect(checkTerms('production', {...sell('1'), tokenOutDecimals: -1}, BASE)).toContain('cannot be read');
+    expect(checkTerms('test', buy('12.5'), BASE)).toBeNull();
+    expect(checkTerms('test', sell('999000000'), BASE)).toBeNull();
   });
 });
 
@@ -74,22 +98,24 @@ describe('typedAmount', () => {
 });
 
 describe('checkResume', () => {
-  const ARC = '5042002';
   const order = (amountIn: string, nextStep: string | null) => ({...buy(amountIn), orderId: 'order-1', nextStep});
   const quote = (amountIn: string, transferFee: string | null, orderId = 'order-1') => ({...buy(amountIn, transferFee), orderId});
 
-  it('checks the held quote of the same order, transfer fee included', () => {
-    expect(checkResume('production', order('9990000', 'fundRequest'), quote('9990000', '20000'), ARC)).toContain('worth 10.01 USD');
-    expect(checkResume('production', order('9000000', 'fundRequest'), quote('9000000', '20000'), ARC)).toBeNull();
+  it("reserves Circle's largest fee while an Arc funding is ahead, with or without the held quote", () => {
+    expect(checkResume('production', order('5000000', 'fundRequest'), quote('5000000', '20000'), ARC)).toBeNull();
+    expect(checkResume('production', order('5000001', 'fundRequest'), quote('5000001', '20000'), ARC)).toContain('can spend 10.01 USD');
+    expect(checkResume('production', order('5000000', 'store'), null, ARC)).toBeNull();
+    expect(checkResume('production', order('9990000', 'fundExecute'), quote('9990000', '0', 'order-2'), ARC)).toContain('can spend 14.99 USD');
   });
 
-  it('refuses an Arc buy with its funding ahead and no quote, as its transfer fee is not known', () => {
-    expect(checkResume('production', order('9990000', 'fundRequest'), null, ARC)).toContain('transfer fee is not known');
-    expect(checkResume('production', order('9990000', 'fundExecute'), quote('9990000', '0', 'order-2'), ARC)).toContain('transfer fee is not known');
+  it('checks the held quote of the same order on Base, transfer fee included', () => {
+    expect(checkResume('production', order('9990000', 'fundRequest'), quote('9990000', '20000'), BASE)).toContain('worth 10.01 USD');
+    expect(checkResume('production', order('9000000', 'fundRequest'), quote('9000000', '20000'), BASE)).toBeNull();
   });
 
   it('lets a Base buy, or a buy past its funding, resume on its own terms', () => {
-    expect(checkResume('production', order('9990000', 'fundRequest'), null, '8453')).toBeNull();
+    expect(checkResume('production', order('9990000', 'fundRequest'), null, BASE)).toBeNull();
+    expect(checkResume('production', order('9990000', 'fundRequest'), null, '08453')).toBeNull();
     expect(checkResume('production', order('9990000', 'awaitOrder'), null, ARC)).toBeNull();
     expect(checkResume('production', order('10010000', 'awaitOrder'), null, ARC)).toContain('worth 10.01 USD');
   });

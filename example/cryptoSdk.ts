@@ -1,6 +1,6 @@
 import {createCrypto, type Crypto} from '@wirexapp/mobile-sdk';
 
-import {getBearer, getSettings, type ExampleEnvironment} from './exampleConfig';
+import {bearerFor, bearerSnapshot, getSettings, type ExampleEnvironment} from './exampleConfig';
 import {CRYPTO_HINTS} from './cryptoView';
 import {currentIdentity, tradeKey} from './tradeSdk';
 import {errorLine} from './tradeView';
@@ -9,7 +9,10 @@ export type BuiltCrypto =
   | {key: string; environment: ExampleEnvironment; crypto: Crypto; error: null}
   | {key: string; environment: ExampleEnvironment; crypto: null; error: string};
 
-/** One `Crypto` from the Config screen, keyed like `Trade`. The bearer is read per call, so a pasted one still wins. */
+/**
+ * One `Crypto` from the Config screen, keyed like `Trade`. Its token provider keeps the values of this moment: a change
+ * builds another.
+ */
 export const buildExampleCrypto = (): BuiltCrypto => {
   const key = tradeKey();
   const {environment} = getSettings();
@@ -21,7 +24,7 @@ export const buildExampleCrypto = (): BuiltCrypto => {
     const crypto = createCrypto({
       environment,
       chainId: Number(identity.chainId),
-      tokenProvider: {accessToken: getBearer},
+      tokenProvider: {accessToken: bearerFor(bearerSnapshot())},
       signer: identity.signer,
     });
     return {key, environment, crypto, error: null};

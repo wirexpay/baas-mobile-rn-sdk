@@ -218,21 +218,45 @@ const applyValue = (key: string, value: unknown): boolean => {
   (settings as unknown as Record<string, unknown>)[key] = key === 'devDisableScreenProtection' ? `${value}` === 'true' : `${value}`;
   return true;
 };
+/** The Config screen's values a bearer comes from, taken at one moment. */
+export interface BearerSnapshot {
+  readonly bearer: string;
+  readonly ownerKey: string;
+  readonly baasApiUrl: string;
+  readonly companyId: string;
+  readonly chainId: string;
+}
+
+export const bearerSnapshot = (): BearerSnapshot => ({
+  bearer: secrets.bearer,
+  ownerKey: secrets.ownerKey,
+  baasApiUrl: settings.baasApiUrl,
+  companyId: settings.companyId,
+  chainId: settings.chainId,
+});
+
 /**
- * The bearer every surface sends. A pasted `bearer` wins; otherwise the owner key logs in through
- * `POST /api/v1/user/authorize` with the company id, the chain id and the BaaS API URL.
+ * A bearer from one snapshot: the pasted `bearer` wins; otherwise the owner key logs in through
+ * `POST /api/v1/user/authorize` with the company id, the chain id and the BaaS API URL. A `Trade` or a `Crypto` keeps
+ * the one of the snapshot it was built from, so a call that still runs after a Config change never sends the new
+ * config's bearer to the old one's host.
  */
-export const getBearer = async (): Promise<string> => {
-  if (secrets.bearer) return secrets.bearer;
-  if (!secrets.ownerKey) throw new Error('Set a bearer, or an owner key with the company id, on the Config screen');
-  return bearerFromKey({
-    // The host comes from the Config screen only.
-    baseUrl: configuredApiHost(settings.baasApiUrl),
-    companyId: settings.companyId,
-    chainId: settings.chainId,
-    ownerKey: secrets.ownerKey,
-  });
-};
+export const bearerFor =
+  (snapshot: BearerSnapshot) =>
+  async (): Promise<string> => {
+    if (snapshot.bearer) return snapshot.bearer;
+    if (!snapshot.ownerKey) throw new Error('Set a bearer, or an owner key with the company id, on the Config screen');
+    return bearerFromKey({
+      // The host comes from the Config screen only.
+      baseUrl: configuredApiHost(snapshot.baasApiUrl),
+      companyId: snapshot.companyId,
+      chainId: snapshot.chainId,
+      ownerKey: snapshot.ownerKey,
+    });
+  };
+
+/** The bearer the Config screen gives now, for a call outside the SDK surfaces, such as the wallet estimate. */
+export const getBearer = (): Promise<string> => bearerFor(bearerSnapshot())();
 
 /** display amount (e.g. "10.00") → base-units string (amount * 10^decimals), without float loss. */
 function toBaseUnits(amount: string, decimals: number): string {

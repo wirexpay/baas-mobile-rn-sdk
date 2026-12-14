@@ -86,9 +86,11 @@ export async function loginWithOwnerKey(
   return {accessToken: token, expiresAt: typeof expiresAt === 'number' ? expiresAt : 0};
 }
 
-// The login is rate-limited per IP and each nonce is single-use, so the bearer is kept in memory.
-let cached: {cacheKey: string; token: KeyLoginToken} | null = null;
-let inFlight: {cacheKey: string; promise: Promise<string>} | null = null;
+// The login is rate-limited per IP and each nonce is single-use, so the bearers are kept in memory: one per login
+// scope, so a Trade or a Crypto of one config never evicts the bearer of another that still runs.
+const cached = new Map<string, KeyLoginToken>();
+// A login under way, per scope: two calls that ask at once share it.
+const inFlight = new Map<string, Promise<string>>();
 const EXPIRY_MARGIN_SECONDS = 60;
 
 /** A bearer for the key, from memory while it has over a minute left, else from one login. */
@@ -98,24 +100,24 @@ export async function bearerFromKey(
   fetchImpl?: FetchLike,
 ): Promise<string> {
   const cacheKey = [params.baseUrl.trim(), params.companyId, params.chainId, ownerAddress(parseOwnerKey(params.ownerKey))].join('|');
-  if (cached?.cacheKey === cacheKey && cached.token.expiresAt - EXPIRY_MARGIN_SECONDS > now() / 1000) {
-    return cached.token.accessToken;
-  }
-  if (inFlight?.cacheKey === cacheKey) return inFlight.promise;
+  const kept = cached.get(cacheKey);
+  if (kept && kept.expiresAt - EXPIRY_MARGIN_SECONDS > now() / 1000) return kept.accessToken;
+  const running = inFlight.get(cacheKey);
+  if (running) return running;
   const promise = loginWithOwnerKey(params, now, fetchImpl)
     .then((token) => {
-      cached = {cacheKey, token};
+      cached.set(cacheKey, token);
       return token.accessToken;
     })
     .finally(() => {
-      if (inFlight?.promise === promise) inFlight = null;
+      if (inFlight.get(cacheKey) === promise) inFlight.delete(cacheKey);
     });
-  inFlight = {cacheKey, promise};
+  inFlight.set(cacheKey, promise);
   return promise;
 }
 
-/** Drops the bearer the key login minted. */
+/** Drops every bearer the key login minted. */
 export const clearKeyLogin = (): void => {
-  cached = null;
-  inFlight = null;
+  cached.clear();
+  inFlight.clear();
 };

@@ -18,20 +18,25 @@ beforeEach(() => {
 });
 
 describe('tradeSdk', () => {
-  it('keys a Trade on the environment, the chain and the key address, not the company', () => {
+  it('keys a Trade on the environment, the chain, the key address, the company, the host and the bearer', () => {
     setSecret('ownerKey', KEY_1);
     setSetting('chainId', '8453');
-    const first = tradeKey();
-    setSetting('companyId', '00000000-0000-0000-0000-000000000001');
-    expect(tradeKey()).toBe(first);
-    setSetting('environment', 'production');
-    expect(tradeKey()).not.toBe(first);
-    const second = tradeKey();
-    setSetting('chainId', '5042');
-    expect(tradeKey()).not.toBe(second);
-    const third = tradeKey();
-    setSecret('ownerKey', `0x${'02'.repeat(32)}`);
-    expect(tradeKey()).not.toBe(third);
+    const keys = [tradeKey()];
+    const changes: Array<() => void> = [
+      () => setSetting('environment', 'production'),
+      () => setSetting('chainId', '5042'),
+      () => setSecret('ownerKey', `0x${'02'.repeat(32)}`),
+      () => setSetting('companyId', '00000000-0000-0000-0000-000000000001'),
+      () => setSetting('baasApiUrl', 'https://api.example.invalid'),
+      () => setSecret('bearer', 'fake-pasted-bearer'),
+    ];
+    for (const change of changes) {
+      change();
+      keys.push(tradeKey());
+    }
+    expect(new Set(keys).size).toBe(keys.length);
+    // The key tells two bearers apart without holding one.
+    expect(tradeKey()).not.toContain('fake-pasted-bearer');
   });
 
   it('signs a 0x hex hash into 0x hex of 65 bytes', async () => {
@@ -41,7 +46,7 @@ describe('tradeSdk', () => {
     await expect(signer.signPersonal('0xabcd')).rejects.toThrow('32-byte hash');
   });
 
-  it('builds with the config, and reads the bearer per call so a pasted one wins', async () => {
+  it('builds with the config, and keeps the bearer of that moment when the Config changes', async () => {
     setSecret('ownerKey', KEY_1);
     setSetting('chainId', '8453');
     setSecret('bearer', 'fake-pasted-bearer');
@@ -51,7 +56,10 @@ describe('tradeSdk', () => {
     expect(input.environment).toBe('test');
     expect(input.chainId).toBe(8453);
     expect(input.signer.address).toBe('0x1a642f0E3c3aF545E7AcBD38b07251B3990914F1');
+    // A call that still runs after a Config change sends the bearer its Trade was built with.
+    setSecret('bearer', 'fake-other-bearer');
     expect(await input.tokenProvider.accessToken()).toBe('fake-pasted-bearer');
+    expect(await built.bearer()).toBe('fake-pasted-bearer');
   });
 
   it('asks for the chain and the key before it builds', () => {
